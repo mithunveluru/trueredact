@@ -52,10 +52,42 @@ def _scanned() -> bytes:
     return doc.tobytes()
 
 
+def _label_under_box() -> bytes:
+    """A removal label on a black box, and a second box drawn over both."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 70), "Paid to", fontsize=11)
+    page.draw_rect((110, 56, 230, 76), color=None, fill=BLACK)
+    page.insert_text((120, 70), "Exemption 6", fontsize=11, color=(1, 1, 1))
+    page.draw_rect((105, 54, 235, 78), color=None, fill=BLACK)
+    return doc.tobytes()
+
+
+def _box_at_the_edge() -> bytes:
+    """A box much larger than the words under it, up to the edge of the page."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((400, 70), "Maria Keller", fontsize=11)
+    page.draw_rect((330, 56, page.rect.width, 76), color=None, fill=BLACK)
+    return doc.tobytes()
+
+
+def _tall_box() -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for line in range(20):
+        page.insert_text((60, 170 + line * 15), f"Private line {line}", fontsize=11)
+    page.draw_rect((50, 150, 300, 480), color=None, fill=BLACK)
+    return doc.tobytes()
+
+
 EXTRA = {
     "ten_pages": lambda: _report(10),
     "hostile": _hostile,
     "scanned": _scanned,
+    "label_under_box": _label_under_box,
+    "box_at_the_edge": _box_at_the_edge,
+    "tall_box": _tall_box,
 }
 
 

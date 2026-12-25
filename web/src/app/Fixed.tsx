@@ -1,7 +1,8 @@
 import type { Copy, DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
 import { useI18n } from '../i18n'
+import { Falling } from '../motion/Falling'
 import { fixedName, saveFile } from './files'
-import { Letters } from './Marks'
+import { Letters, nameOf } from './Marks'
 import { PageImage } from './PageImage'
 
 export function Fixed(props: {
@@ -71,7 +72,7 @@ export function Fixed(props: {
               <li key={finding.id} data-verdict={finding.verdict}>
                 <span className="item-number">{number}</span>
                 <span>
-                  <span className="item-what">{t(`finding.${finding.code}`)}</span>
+                  <span className="item-what">{t(nameOf(finding))}</span>
                   <span className="item-where">{t('list.page', { page: finding.page })}</span>
                 </span>
               </li>
@@ -145,6 +146,11 @@ export function Fixed(props: {
   )
 }
 
+/** Height of the window as a part of its width, the same as in app.css. */
+const FRAME = 0.44
+/** The most of the window a box may take, so there are words around it. */
+const FILL = 0.72
+
 /** One spot, large enough to read the words around it. */
 function CloseUp(props: {
   engine: Engine
@@ -156,10 +162,27 @@ function CloseUp(props: {
 }) {
   const { finding, info } = props
   const size = info.pages[finding.page - 1]!
-  const [x0, y0, x1, y1] = finding.boxes[0]!
-  // Wide enough for the whole box and some of its line, never past the edge of the page.
-  const zoom = Math.min(2.5, Math.max(1, 0.8 / (x1 - x0)))
-  const left = Math.min(Math.max((x0 + x1) / 2 - 0.5 / zoom, 0), 1 - 1 / zoom)
+  // The drawn box can be much larger than the words under it, and it has to be seen whole.
+  const [x0, y0, x1, y1] = [...finding.cover, finding.boxes[0]!].reduce(
+    (all, box) =>
+      box[1] < all[3] && box[3] > all[1]
+        ? [
+            Math.min(all[0], box[0]),
+            Math.min(all[1], box[1]),
+            Math.max(all[2], box[2]),
+            Math.max(all[3], box[3]),
+          ]
+        : all,
+    finding.boxes[0]!,
+  )
+  const zoom = Math.min(
+    2.5,
+    FILL / (x1 - x0),
+    (FILL * FRAME * size.width) / size.height / (y1 - y0),
+  )
+  // Never past the edge of the page. A page smaller than the window stands in the middle.
+  const left =
+    zoom > 1 ? Math.min(Math.max((x0 + x1) / 2 - 0.5 / zoom, 0), 1 - 1 / zoom) : (1 - 1 / zoom) / 2
   return (
     <div className="close-up" dir="ltr">
       <div
@@ -177,6 +200,7 @@ function CloseUp(props: {
           onFail={props.onFail}
         >
           {props.open && <Letters finding={finding} size={size} />}
+          {props.copy === 'fixed' && <Falling finding={finding} />}
         </PageImage>
       </div>
     </div>

@@ -17,6 +17,8 @@
   --page-leak: #c42b14;
   --page-unsure: #8a5200;
   --page-carbon: #2b3fd6;
+  /* A black bar with light on it. */
+  --page-ghost: color-mix(in srgb, var(--page-ink) 10%, var(--page));
 
   --sans: 'Public Sans Variable', system-ui, sans-serif;
   --evidence: 'Courier Prime', 'Courier New', monospace;

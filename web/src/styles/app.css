@@ -73,6 +73,7 @@ bdi {
 }
 
 .header {
+  flex-wrap: nowrap;
   justify-content: space-between;
 }
 
@@ -91,7 +92,7 @@ bdi {
 
 .language select {
   min-height: 2.75rem;
-  max-width: 11rem;
+  max-width: min(11rem, 44vw);
   padding-inline: 0.5rem;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -164,6 +165,7 @@ h2 {
   margin-block-start: 0.75rem;
   color: var(--quiet);
   font-size: 1.0625rem;
+  text-wrap: pretty;
 }
 
 .small-print {
@@ -287,6 +289,7 @@ summary {
 .drop {
   margin-block-start: 2rem;
   padding: clamp(1.25rem, 5vw, 3rem);
+  overflow: clip;
 }
 
 .drop::after {
@@ -295,16 +298,26 @@ summary {
   border: 2px dashed color-mix(in srgb, var(--page-carbon) 45%, transparent);
   content: '';
   pointer-events: none;
+}
+
+/* A file is held over the page: the paper lights up. */
+.drop::before {
+  position: absolute;
+  inset: 0.5rem;
+  border: 2px solid var(--page-carbon);
+  background: color-mix(in srgb, var(--page-carbon) 8%, transparent);
+  content: '';
+  opacity: 0;
+  pointer-events: none;
   transition: opacity var(--fast);
 }
 
-.drop[data-over]::after {
-  border-style: solid;
-  border-color: var(--page-carbon);
-  background: color-mix(in srgb, var(--page-carbon) 8%, transparent);
+.drop[data-over]::before {
+  opacity: 1;
 }
 
 .hero {
+  position: relative;
   font-size: clamp(1.25rem, 0.7rem + 2.4vw, 2.25rem);
   line-height: 1.6;
 }
@@ -327,6 +340,125 @@ summary {
   background: var(--page-ink);
   cursor: grab;
   touch-action: pan-y;
+  transition: transform 120ms ease-out;
+}
+
+.hero-bar[data-held] {
+  transition: none;
+}
+
+/* Easy to take hold of with a finger. */
+.hero-bar::before {
+  position: absolute;
+  inset: -0.5rem 0;
+  content: '';
+}
+
+/* A grip, so it looks like something that slides. */
+.hero-bar::after {
+  position: absolute;
+  inset-block: 30%;
+  inset-inline-end: 0.4em;
+  width: 0.25em;
+  border: solid #9aa6b2;
+  border-width: 0 2px;
+  content: '';
+}
+
+/* A window that slides over a copy of the sentence. The copy slides back as far, so its
+   words stay in place. Both are plain moves, which the browser does without drawing again. */
+.hero-light {
+  position: absolute;
+  inset: -0.35em 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity var(--fast);
+}
+
+/* On its own element, because the moving one has its opacity from its animation. */
+.hero-light[data-resting] {
+  opacity: 0;
+}
+
+.hero-window {
+  --part: 0.6;
+  --way: 1;
+
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: calc(var(--part) * 100%);
+  overflow: hidden;
+  background: linear-gradient(
+      calc(90deg * var(--way)),
+      var(--page) 30%,
+      color-mix(in srgb, var(--page-carbon) 12%, var(--page))
+    )
+    var(--page);
+  mask-image: linear-gradient(calc(90deg * var(--way)), transparent, #000 35%);
+  animation: cross 4.6s 700ms linear both;
+}
+
+/* Not a border: the copy has to be exactly as wide as the sentence. */
+.hero-window::after {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 2px;
+  background: var(--page-carbon);
+  content: '';
+}
+
+[dir='rtl'] .hero-window {
+  --way: -1;
+}
+
+@media (min-width: 40rem) {
+  .hero-window {
+    --part: 0.42;
+  }
+}
+
+.hero-window p {
+  width: calc(100% / var(--part));
+  padding-block: 0.35em;
+  animation: stay 4.6s 700ms linear both;
+}
+
+.hero-light .hero-spot {
+  background: linear-gradient(var(--page-ghost), var(--page-ghost)) center / 100%
+    calc(100% - 0.24em) no-repeat;
+}
+
+.hero-light[data-resting] :is(.hero-window, p) {
+  animation-play-state: paused;
+}
+
+@keyframes cross {
+  from {
+    opacity: 0;
+    transform: translateX(calc(-100% * var(--way)));
+  }
+
+  8%,
+  88% {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateX(calc(100% / var(--part) * var(--way)));
+  }
+}
+
+@keyframes stay {
+  from {
+    transform: translateX(calc(100% * var(--part) * var(--way)));
+  }
+
+  to {
+    transform: translateX(calc(-100% * var(--way)));
+  }
 }
 
 .hero-bar:active {
@@ -422,6 +554,7 @@ summary {
 }
 
 .found {
+  min-height: 1.5em;
   color: var(--leak);
 }
 
@@ -453,12 +586,39 @@ summary {
 .scan-light span {
   position: absolute;
   inset: 0;
-  border-block-start: 2px solid var(--page-carbon);
+  border-block-end: 2px solid var(--page-carbon);
   background: linear-gradient(
-    color-mix(in srgb, var(--page-carbon) 22%, transparent),
+    to top,
+    color-mix(in srgb, var(--page-carbon) 20%, transparent),
     transparent 25%
   );
   transition: transform 300ms ease-out;
+}
+
+/* From above the page to below it. The spots appear as the line reaches them. */
+.scan-light .passing {
+  opacity: 0;
+}
+
+.page[data-drawn='true'] .passing {
+  animation: pass 560ms linear;
+}
+
+@keyframes pass {
+  from {
+    opacity: 1;
+    transform: translateY(-100%);
+  }
+
+  78% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(0);
+  }
 }
 
 .marks {
@@ -474,6 +634,13 @@ summary {
   outline: 2px solid var(--mark);
   outline-offset: 2px;
   cursor: pointer;
+}
+
+.page[data-drawn='false'] .mark {
+  opacity: 0;
+}
+
+.page[data-drawn='true'] .mark {
   animation: appear 160ms ease-out backwards;
 }
 
@@ -509,9 +676,10 @@ summary {
 
 .peeled {
   position: absolute;
-  background: var(--page);
+  background: var(--page-ghost);
+  /* The edge of a drawn box is spread over its neighbouring pixels. */
+  box-shadow: 0 0 0 1.5px var(--page-ghost);
   pointer-events: none;
-  animation: appear 160ms ease-out;
 }
 
 .letters {
@@ -520,7 +688,22 @@ summary {
   color: var(--page-leak);
   font-family: var(--evidence);
   pointer-events: none;
-  animation: appear 160ms ease-out;
+}
+
+/* The light goes over the bar, and what it has touched can be read. */
+.peeled,
+.letters {
+  animation: light-up 200ms ease-out;
+}
+
+@keyframes light-up {
+  from {
+    clip-path: inset(-3px 100% -3px -3px);
+  }
+
+  to {
+    clip-path: inset(-3px);
+  }
 }
 
 .letters text {
@@ -534,13 +717,37 @@ summary {
 }
 
 .pager {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
   margin-block-start: 0.75rem;
   font-variant-numeric: tabular-nums;
+}
+
+.pager .button:first-child {
+  justify-self: start;
+}
+
+.pager .button:last-child {
+  justify-self: end;
+}
+
+/* No room for all three in one line: the page number goes above its two buttons. */
+@media (max-width: 30rem) {
+  .pager {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .pager span {
+    grid-row: 1;
+    grid-column: 1 / 3;
+    text-align: center;
+  }
+
+  .pager .button:is(:first-child, :last-child) {
+    place-self: stretch;
+  }
 }
 
 .list section + section {
@@ -719,7 +926,7 @@ section[data-verdict='uncertain'] .evidence {
 
 .close-up {
   position: relative;
-  height: 9rem;
+  aspect-ratio: 1 / 0.44;
   overflow: hidden;
   border: 1px solid var(--line);
   background: var(--page);
@@ -732,6 +939,53 @@ section[data-verdict='uncertain'] .evidence {
 
 .close-up .page {
   border: 0;
+}
+
+.falling .peeled {
+  animation: none;
+}
+
+.pieces {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pieces span {
+  flex: 1;
+  height: 80%;
+  background: var(--page-leak);
+}
+
+.page[data-drawn='true'] .falling[data-playing] .peeled {
+  animation: close 860ms ease-in both;
+}
+
+.page[data-drawn='true'] .falling[data-playing] .pieces span {
+  animation: fall 460ms cubic-bezier(0.5, 0, 0.9, 0.6) both;
+}
+
+@keyframes fall {
+  70% {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(5rem);
+  }
+}
+
+@keyframes close {
+  30% {
+    opacity: 1;
+  }
+
+  80%,
+  to {
+    opacity: 0;
+  }
 }
 
 .compare .evidence {
@@ -765,11 +1019,51 @@ section[data-verdict='uncertain'] .evidence {
   *::after {
     animation-duration: 1ms !important;
     animation-delay: 0ms !important;
-    transition-duration: 1ms !important;
+    /* Not a short time: that would make every property of every element fade. */
+    transition: none !important;
+  }
+
+  /* No light moves. What it would have shown is there, with a short fade. */
+  .page[data-drawn='true'] .mark,
+  .peeled,
+  .letters {
+    animation: appear 160ms ease-out !important;
+  }
+
+  .passing,
+  .falling {
+    display: none;
+  }
+
+  .hero-light,
+  .hero-light[data-resting],
+  .hero-window {
+    position: static;
+    width: 100%;
+    background: none;
+    opacity: 1;
+    mask-image: none;
+    animation: none;
+  }
+
+  .hero-light {
+    margin-block-start: 0.35em;
+  }
+
+  .hero-window::after {
+    display: none;
+  }
+
+  .hero-window p {
+    width: 100%;
+    padding: 0;
+    animation: none;
   }
 }
 
 @media (forced-colors: active) {
+  .page,
+  .drop,
   .hero-bar,
   .masked-bar,
   .mark-number,

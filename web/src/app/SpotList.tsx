@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Finding } from '../engine'
 import { useI18n } from '../i18n'
-import type { Spot } from './Marks'
+import { nameOf, type Spot } from './Marks'
 
 const BATCH = 50
 
@@ -109,7 +109,7 @@ function Item({
       >
         <span className="item-number">{number}</span>
         <span>
-          <span className="item-what">{t(`finding.${finding.code}`)}</span>
+          <span className="item-what">{t(nameOf(finding))}</span>
           <span className="item-where">{t('list.page', { page: finding.page })}</span>
         </span>
       </button>

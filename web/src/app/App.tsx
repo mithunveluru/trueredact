@@ -3,6 +3,7 @@ import {
   EngineProblem,
   type DocumentInfo,
   type Engine,
+  type Finding,
   type FixResult,
   type ProblemCode,
   type ScanResult,
@@ -12,6 +13,7 @@ import { Fixed } from './Fixed'
 import { Footer, Header } from './Frame'
 import { fixedName, saveFile } from './files'
 import { Guard } from './Guard'
+import { forgetPage } from './PageImage'
 import { Problem } from './Problem'
 import { Result } from './Result'
 import { Start } from './Start'
@@ -53,7 +55,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
       setShown(new Set())
       setView({ name: 'checking', run: mine, file, progress: null })
       let info: DocumentInfo | null = null
-      let found = 0
+      let found: Finding[] = []
       const show = (progress: Progress) => {
         if (run.current === mine) setView({ name: 'checking', run: mine, file, progress })
       }
@@ -65,7 +67,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
             show({ info: opened, done: 0, found })
           },
           onPage: ({ page, findings }, opened) => {
-            found += findings.length
+            found = [...found, ...findings]
             show({ info: opened, done: page, found })
           },
         })
@@ -80,6 +82,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
 
   const restart = useCallback(() => {
     stop()
+    forgetPage()
     setView({ name: 'start' })
   }, [stop])
 

@@ -37,7 +37,7 @@
   "result.uncertain": "We could not check everything",
   "result.uncertain_lead": "Look at the marked places in {file} yourself before you share it.",
   "result.clean": "No hidden text found",
-  "result.clean_lead": "We found no text under the boxes in {file}.",
+  "result.clean_lead": "We looked for text hidden under boxes in {file} and found none.",
   "result.also_uncertain": {
     "one": "{n} more place could not be decided.",
     "other": "{n} more places could not be decided."
@@ -76,6 +76,7 @@
   },
   "list.details": "Details",
   "finding.covered": "Text under a box",
+  "finding.covered_unsure": "Text under a box, maybe only the label of an earlier box",
   "finding.redact_mark": "Marked for removal, but never removed",
   "finding.partly_covered": "Only partly covered",
   "finding.repeated": "Covered here, but readable elsewhere on the page",

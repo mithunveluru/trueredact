@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
 import { useI18n } from '../i18n'
+import { ScanLight } from '../motion/ScanLight'
 import { Marks } from './Marks'
 import { PageImage } from './PageImage'
 import { SpotList } from './SpotList'
@@ -23,6 +24,8 @@ export function Result(props: {
     [result],
   )
   const [page, setPage] = useState(result.findings[0]?.page ?? 1)
+  // The light passes over the first page that is shown, not over each one after it.
+  const [passing, setPassing] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
   const [included, setIncluded] = useState<ReadonlySet<string>>(new Set())
   const [fixing, setFixing] = useState<'no' | 'busy' | 'refused'>('no')
@@ -39,9 +42,15 @@ export function Result(props: {
   )
   const canTick = undecided.some((f) => f.fixable)
 
+  const turnTo = (next: number) => {
+    if (next === page) return
+    setPassing(false)
+    setPage(next)
+  }
+
   const select = (finding: Finding, scroll: boolean) => {
     setSelected(finding.id)
-    setPage(finding.page)
+    turnTo(finding.page)
     if (!scroll) return
     // The page may have to change first, so the spot is looked up afterwards.
     requestAnimationFrame(() => {
@@ -144,8 +153,10 @@ export function Result(props: {
             size={info.pages[page - 1]!}
             selected={selected}
             shown={props.shown}
+            passing={passing}
             onSelect={(finding) => select(finding, false)}
           />
+          {passing && <ScanLight />}
         </PageImage>
         {info.page_count > 1 && (
           <nav className="pager">
@@ -153,7 +164,7 @@ export function Result(props: {
               type="button"
               className="button small"
               aria-disabled={page === 1 || undefined}
-              onClick={() => setPage(Math.max(1, page - 1))}
+              onClick={() => turnTo(Math.max(1, page - 1))}
             >
               {t('page.previous')}
             </button>
@@ -162,7 +173,7 @@ export function Result(props: {
               type="button"
               className="button small"
               aria-disabled={page === info.page_count || undefined}
-              onClick={() => setPage(Math.min(info.page_count, page + 1))}
+              onClick={() => turnTo(Math.min(info.page_count, page + 1))}
             >
               {t('page.next')}
             </button>

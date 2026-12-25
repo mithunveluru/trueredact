@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
-import type { DocumentInfo, Engine, LoadState } from '../engine'
+import type { DocumentInfo, Engine, Finding, LoadState } from '../engine'
 import { useI18n } from '../i18n'
 import { ScanLight } from '../motion/ScanLight'
+import { Marks } from './Marks'
 import { PageImage } from './PageImage'
 import { EngineLine } from './Start'
 
 export interface Progress {
   info: DocumentInfo
   done: number
-  found: number
+  found: Finding[]
 }
 
 /** The check itself reports what goes wrong. A missing preview is no reason to stop. */
@@ -16,6 +17,8 @@ const ignore = () => {}
 
 /** How long one page stays up, so pages can be recognised as they go by. */
 const PAGE_MS = 1200
+
+const NONE: ReadonlySet<string> = new Set()
 
 export function Checking(props: {
   engine: Engine
@@ -28,6 +31,7 @@ export function Checking(props: {
   const { progress, load } = props
   const ready = load.state === 'ready'
   const total = progress?.info.page_count ?? 0
+  const spots = (progress?.found ?? []).map((finding, i) => ({ number: i + 1, finding }))
   const page = Math.min((progress?.done ?? 0) + 1, total)
   const preview = useSlowly(Math.max(page, 1), PAGE_MS)
   const downloaded = load.state === 'loading' ? load.loaded / load.total : 0
@@ -50,7 +54,8 @@ export function Checking(props: {
               <p>{t('check.waiting')}</p>
             </>
           )}
-          {!!progress?.found && <p className="found">{plural('check.found', progress.found)}</p>}
+          {/* Always a line, so the page below does not jump at the first spot. */}
+          <p className="found">{!!spots.length && plural('check.found', spots.length)}</p>
         </div>
         <div
           className="progress"
@@ -74,7 +79,18 @@ export function Checking(props: {
             hold
             onFail={ignore}
           >
-            <ScanLight share={share} />
+            {(drawn) => (
+              <>
+                <Marks
+                  key={drawn.page}
+                  spots={spots.filter(({ finding }) => finding.page === drawn.page)}
+                  size={drawn}
+                  selected={null}
+                  shown={NONE}
+                />
+                <ScanLight share={share} />
+              </>
+            )}
           </PageImage>
         ) : (
           <div className="sheet page-wait" />

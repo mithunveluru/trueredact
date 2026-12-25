@@ -37,7 +37,7 @@
   "result.uncertain": "Wir konnten nicht alles prüfen",
   "result.uncertain_lead": "Sehen Sie sich die markierten Stellen in {file} selbst an, bevor Sie die Datei weitergeben.",
   "result.clean": "Kein verdeckter Text gefunden",
-  "result.clean_lead": "Wir haben unter den Balken in {file} keinen Text gefunden.",
+  "result.clean_lead": "Wir haben in {file} nach Text unter Balken gesucht und keinen gefunden.",
   "result.also_uncertain": {
     "one": "{n} weitere Stelle ist unklar.",
     "other": "{n} weitere Stellen sind unklar."
@@ -76,6 +76,7 @@
   },
   "list.details": "Einzelheiten",
   "finding.covered": "Text unter einem Balken",
+  "finding.covered_unsure": "Text unter einem Balken, vielleicht nur die Beschriftung eines früheren Balkens",
   "finding.redact_mark": "Zum Entfernen markiert, aber nie entfernt",
   "finding.partly_covered": "Nur teilweise verdeckt",
   "finding.repeated": "Hier verdeckt, aber an anderer Stelle der Seite lesbar",

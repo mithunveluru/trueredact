@@ -45,7 +45,7 @@
   "result.uncertain": "لم نتمكن من فحص كل شيء",
   "result.uncertain_lead": "انظر بنفسك إلى المواضع المحددة في {file} قبل مشاركته.",
   "result.clean": "لم يُعثر على نص مخفي",
-  "result.clean_lead": "لم نجد نصًا تحت المربعات في {file}.",
+  "result.clean_lead": "بحثنا في {file} عن نص مخفي تحت مربعات ولم نجد شيئًا.",
   "result.also_uncertain": {
     "zero": "لا توجد مواضع أخرى غير محسومة.",
     "one": "يوجد موضع آخر لم نتمكن من حسمه.",
@@ -96,6 +96,7 @@
   },
   "list.details": "التفاصيل",
   "finding.covered": "نص تحت مربع",
+  "finding.covered_unsure": "نص تحت مربع، وقد يكون مجرد تسمية لمربع سابق",
   "finding.redact_mark": "حُدد للإزالة لكنه لم يُزَل",
   "finding.partly_covered": "مغطى جزئيًا فقط",
   "finding.repeated": "مغطى هنا لكنه مقروء في مكان آخر من الصفحة",

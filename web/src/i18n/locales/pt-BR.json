@@ -39,7 +39,7 @@
   "result.uncertain": "Não conseguimos verificar tudo",
   "result.uncertain_lead": "Olhe você mesmo os pontos marcados em {file} antes de compartilhar.",
   "result.clean": "Nenhum texto oculto encontrado",
-  "result.clean_lead": "Não encontramos texto sob as tarjas em {file}.",
+  "result.clean_lead": "Procuramos texto escondido sob tarjas em {file} e não encontramos nenhum.",
   "result.also_uncertain": {
     "one": "Mais {n} ponto ficou em dúvida.",
     "many": "Mais {n} de pontos ficaram em dúvida.",
@@ -81,6 +81,7 @@
   },
   "list.details": "Detalhes",
   "finding.covered": "Texto sob uma tarja",
+  "finding.covered_unsure": "Texto sob uma tarja, talvez só o rótulo de uma tarja anterior",
   "finding.redact_mark": "Marcado para remoção, mas nunca removido",
   "finding.partly_covered": "Coberto só em parte",
   "finding.repeated": "Coberto aqui, mas legível em outro lugar da página",

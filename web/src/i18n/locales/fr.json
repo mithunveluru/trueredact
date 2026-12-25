@@ -39,7 +39,7 @@
   "result.uncertain": "Nous n’avons pas pu tout vérifier",
   "result.uncertain_lead": "Regardez vous-même les endroits marqués dans {file} avant de le partager.",
   "result.clean": "Aucun texte caché trouvé",
-  "result.clean_lead": "Nous n’avons trouvé aucun texte sous les cadres de {file}.",
+  "result.clean_lead": "Nous avons cherché du texte sous des cadres dans {file} et n’en avons pas trouvé.",
   "result.also_uncertain": {
     "one": "{n} autre endroit reste incertain.",
     "many": "{n} d’autres endroits restent incertains.",
@@ -81,6 +81,7 @@
   },
   "list.details": "Détails",
   "finding.covered": "Texte sous un cadre",
+  "finding.covered_unsure": "Texte sous un cadre, peut-être seulement l’étiquette d’un cadre précédent",
   "finding.redact_mark": "Marqué pour suppression, mais jamais supprimé",
   "finding.partly_covered": "Couvert seulement en partie",
   "finding.repeated": "Couvert ici, mais lisible ailleurs sur la page",

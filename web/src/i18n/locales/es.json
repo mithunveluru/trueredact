@@ -39,7 +39,7 @@
   "result.uncertain": "No pudimos revisarlo todo",
   "result.uncertain_lead": "Mira tú mismo los lugares marcados en {file} antes de compartirlo.",
   "result.clean": "No se encontró texto oculto",
-  "result.clean_lead": "No encontramos texto bajo los recuadros de {file}.",
+  "result.clean_lead": "Buscamos texto oculto bajo recuadros en {file} y no encontramos ninguno.",
   "result.also_uncertain": {
     "one": "Hay {n} lugar más que no pudimos decidir.",
     "many": "Hay {n} de lugares más que no pudimos decidir.",
@@ -81,6 +81,7 @@
   },
   "list.details": "Detalles",
   "finding.covered": "Texto bajo un recuadro",
+  "finding.covered_unsure": "Texto bajo un recuadro, quizá solo la etiqueta de un recuadro anterior",
   "finding.redact_mark": "Marcado para quitar, pero nunca quitado",
   "finding.partly_covered": "Tapado solo en parte",
   "finding.repeated": "Tapado aquí, pero legible en otra parte de la página",

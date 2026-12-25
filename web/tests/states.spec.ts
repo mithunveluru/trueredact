@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import {
+  answerOf,
   breakEngine,
   checked,
   choose,
@@ -75,6 +76,10 @@ test.describe('with one loaded engine', () => {
   test('clean, with one line about what was not checked', async () => {
     await checked(page, pdf('clean'))
     await expect(heading(page)).toHaveText('No hidden text found')
+    // True for a file with boxes and for one without.
+    await expect(page.locator('.lead')).toHaveText(
+      'We looked for text hidden under boxes in clean.pdf and found none.',
+    )
     await expect(page.getByText(/^Not checked: .*names that were never covered\.$/)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Download fixed copy' })).toHaveCount(0)
     await inEveryLook(page, 'clean')
@@ -88,6 +93,15 @@ test.describe('with one loaded engine', () => {
     await expect(fix).toHaveCount(0)
     await page.getByRole('checkbox', { name: 'Remove this too' }).first().check()
     await expect(fix).toBeVisible()
+  })
+
+  test('words that may only be the label of a box say so', async () => {
+    await choose(page, pdf('label_under_box'))
+    await expect(heading(page)).toHaveText('We could not check everything')
+    await expect(page.locator('.item-what')).toHaveText(
+      'Text under a box, maybe only the label of an earlier box',
+    )
+    await inEveryLook(page, 'label')
   })
 
   test('a scanned picture with no text', async () => {
@@ -245,4 +259,40 @@ test('places that could not be decided are named after the fix', async ({ page }
   await expect(heading(page)).toHaveText('Checked again. The readable places are fixed.')
   await expect(page.getByText('1 place that could not be decided was not changed')).toBeVisible()
   await inEveryLook(page, 'fixed with undecided')
+})
+
+/** Where the box over the first spot is drawn, next to the window it is seen through. */
+const boxInCloseUp = (page: Page, i: number, name: string) => {
+  const { cover } = answerOf(name).findings[0]!
+  return page
+    .locator('.close-up')
+    .nth(i)
+    .evaluate((frame, [x0, y0, x1, y1]) => {
+      const around = frame.getBoundingClientRect()
+      const sheet = frame.querySelector('.page')!.getBoundingClientRect()
+      return {
+        left: sheet.left + x0 * sheet.width - around.left,
+        right: around.right - (sheet.left + x1 * sheet.width),
+        top: sheet.top + y0 * sheet.height - around.top,
+        bottom: around.bottom - (sheet.top + y1 * sheet.height),
+        end: around.right - sheet.right,
+      }
+    }, cover[0])
+}
+
+test('before and after show the whole box with what is around it', async ({ page }) => {
+  await page.goto('./')
+  for (const name of ['fake_redacted', 'box_at_the_edge', 'tall_box', 'ten_pages']) {
+    await checked(page, pdf(name))
+    await primary(page).click()
+    await expect(page.locator('.close-up img')).toHaveCount(2)
+    for (const i of [0, 1]) {
+      const box = await boxInCloseUp(page, i, name)
+      expect(box.left, `${name} left`).toBeGreaterThan(16)
+      expect(box.top, `${name} top`).toBeGreaterThan(8)
+      expect(box.bottom, `${name} bottom`).toBeGreaterThan(8)
+      // A box that ends with the page has nothing to its right.
+      expect(box.right, `${name} right`).toBeGreaterThan(name === 'box_at_the_edge' ? -1 : 16)
+    }
+  }
 })

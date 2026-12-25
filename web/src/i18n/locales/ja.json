@@ -35,7 +35,7 @@
   "result.uncertain": "確認できなかった部分があります",
   "result.uncertain_lead": "共有する前に、{file}の印が付いた場所をご自身で見てください。",
   "result.clean": "隠れた文字は見つかりませんでした",
-  "result.clean_lead": "{file}の黒塗りの下に文字は見つかりませんでした。",
+  "result.clean_lead": "{file}で黒塗りの下に隠れた文字を探しましたが、見つかりませんでした。",
   "result.also_uncertain": {
     "other": "ほかに{n}か所、判断できませんでした。"
   },
@@ -71,6 +71,7 @@
   },
   "list.details": "詳細",
   "finding.covered": "黒塗りの下の文字",
+  "finding.covered_unsure": "黒塗りの下の文字。前の黒塗りに書かれたラベルだけかもしれません",
   "finding.redact_mark": "削除の印だけで、削除されていません",
   "finding.partly_covered": "一部だけ隠れています",
   "finding.repeated": "ここでは隠れていますが、ページの別の場所で読めます",

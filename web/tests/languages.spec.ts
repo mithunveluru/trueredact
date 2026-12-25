@@ -58,11 +58,16 @@ test('the smallest screens and doubled text fit', async ({ page }) => {
     await expect(page.locator('html')).toHaveAttribute('lang', code)
     await expectNothingCutOff(page, `start in ${code} at 320`)
   }
-  await choose(page, 'public/example.pdf')
+  await choose(page, pdf('ten_pages'))
   await expect(view(page, 'result')).toBeVisible()
+  const top = async (selector: string) => (await page.locator(selector).boundingBox())!.y
   for (const code of codes) {
     await page.getByRole('combobox').selectOption(code)
     await expect(page.locator('html')).toHaveAttribute('lang', code)
     await expectNothingCutOff(page, `leak in ${code} at 320`)
+    // The two buttons of the pager stay next to each other, and so do name and language.
+    const [back, next] = [await top('.pager button >> nth=0'), await top('.pager button >> nth=1')]
+    expect(Math.abs(back - next), `pager in ${code}`).toBeLessThan(2)
+    expect(await top('.language'), `header in ${code}`).toBeLessThan((await top('.wordmark')) + 20)
   }
 })
