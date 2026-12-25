@@ -11,6 +11,7 @@ import { Checking, type Progress } from './Checking'
 import { Fixed } from './Fixed'
 import { Footer, Header } from './Frame'
 import { fixedName, saveFile } from './files'
+import { Guard } from './Guard'
 import { Problem } from './Problem'
 import { Result } from './Result'
 import { Start } from './Start'
@@ -18,7 +19,7 @@ import { useFileDrop } from './useFileDrop'
 
 type View =
   | { name: 'start' }
-  | { name: 'checking'; file: File; progress: Progress | null }
+  | { name: 'checking'; run: AbortController; file: File; progress: Progress | null }
   | { name: 'result'; file: File; info: DocumentInfo; result: ScanResult }
   | { name: 'fixed'; file: File; info: DocumentInfo; result: ScanResult; fix: FixResult }
   | { name: 'problem'; code: ProblemCode; file: File | null }
@@ -50,11 +51,11 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
       const mine = new AbortController()
       run.current = mine
       setShown(new Set())
-      setView({ name: 'checking', file, progress: null })
+      setView({ name: 'checking', run: mine, file, progress: null })
       let info: DocumentInfo | null = null
       let found = 0
       const show = (progress: Progress) => {
-        if (run.current === mine) setView({ name: 'checking', file, progress })
+        if (run.current === mine) setView({ name: 'checking', run: mine, file, progress })
       }
       try {
         const result = await engine.scan(file, {
@@ -94,65 +95,77 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
 
   useIdleStart(engine, tooOld)
   const main = useFocusOnChange(view.name)
+  // A new file is a new screen, also when it replaces one that is being checked.
+  const screen = useIdentity('run' in view ? view.run : view.name)
 
   return (
     <>
       <Header />
       <main ref={main} className="main" data-view={view.name}>
-        {view.name === 'start' && (
-          <Start engine={engine} load={load} dragging={dragging} onFile={check} onFail={fail} />
-        )}
-        {view.name === 'checking' && (
-          <Checking
-            engine={engine}
-            file={view.file}
-            load={load}
-            progress={view.progress}
-            onCancel={restart}
-          />
-        )}
-        {view.name === 'result' && (
-          <Result
-            key={view.file.name + view.file.lastModified}
-            engine={engine}
-            file={view.file}
-            info={view.info}
-            result={view.result}
-            shown={shown}
-            onShown={setShown}
-            onAnother={restart}
-            onFail={fail}
-            onFixed={(fix) => {
-              if (fix.file) saveFile(fix.file, fixedName(view.file.name))
-              setView({ ...view, name: 'fixed', fix })
-            }}
-          />
-        )}
-        {view.name === 'fixed' && (
-          <Fixed
-            engine={engine}
-            file={view.file}
-            info={view.info}
-            result={view.result}
-            fix={view.fix}
-            shown={shown}
-            onShown={setShown}
-            onAnother={restart}
-            onFail={fail}
-          />
-        )}
-        {view.name === 'problem' && (
-          <Problem
-            code={view.code}
-            engine={engine}
-            onFile={check}
-            onRetry={view.file ? () => check(view.file!) : restart}
-          />
-        )}
+        <Guard key={screen} onError={fail}>
+          {view.name === 'start' && (
+            <Start engine={engine} load={load} dragging={dragging} onFile={check} onFail={fail} />
+          )}
+          {view.name === 'checking' && (
+            <Checking
+              engine={engine}
+              file={view.file}
+              load={load}
+              progress={view.progress}
+              onCancel={restart}
+            />
+          )}
+          {view.name === 'result' && (
+            <Result
+              key={view.file.name + view.file.lastModified}
+              engine={engine}
+              file={view.file}
+              info={view.info}
+              result={view.result}
+              shown={shown}
+              onShown={setShown}
+              onAnother={restart}
+              onFail={fail}
+              onFixed={(fix) => {
+                if (fix.file) saveFile(fix.file, fixedName(view.file.name))
+                setView({ ...view, name: 'fixed', fix })
+              }}
+            />
+          )}
+          {view.name === 'fixed' && (
+            <Fixed
+              engine={engine}
+              file={view.file}
+              info={view.info}
+              result={view.result}
+              fix={view.fix}
+              shown={shown}
+              onShown={setShown}
+              onAnother={restart}
+              onFail={fail}
+            />
+          )}
+          {view.name === 'problem' && (
+            <Problem
+              code={view.code}
+              engine={engine}
+              onFile={check}
+              onRetry={view.file ? () => check(view.file!) : restart}
+            />
+          )}
+        </Guard>
       </main>
       <Footer engine={engine} />
     </>
   )
+}
+
+/** A number that changes when `value` becomes another one. */
+function useIdentity(value: unknown) {
+  const [seen, setSeen] = useState({ value, count: 0 })
+  if (seen.value === value) return seen.count
+  setSeen({ value, count: seen.count + 1 })
+  return seen.count + 1
 }
 
 /** Fetches the engine once the page has settled, unless the visitor saves data. */
