@@ -9,14 +9,15 @@ planned complexity are absent because the spike showed they are not needed
 * no XObject recursion — MuPDF flattens form XObjects, emitting their content in
   page space with correctly interleaved sequence numbers.
 
-A `ShapeObject` here means one thing precisely: **a solid filled rectangle, as
-actually painted on the page**. Establishing that is PDF work, not detector work,
-so it lives here — see `_shapes` for the clipping and fill-rule handling and
-docs/spike-notes.md for the real-world false positives that forced both.
+Paint order
+-----------
+Text, drawings and pictures share one counter. `get_bboxlog()` lists every paint
+operation, and its index is the `seqno` that `get_texttrace()` and `get_drawings()`
+report. That is MuPDF behaviour rather than a promise, so tests pin it and
+`_images` checks it on every page before relying on it.
 
-Extraction stays non-judgemental about everything else: invisible text and
-near-black vs. coloured fills are passed through untouched, so "what counts as a
-redaction attempt" remains a detector decision, unit-testable without a PDF.
+Extraction does not judge. Colours, blending and opacity are passed through, so
+what counts as a cover stays a detector decision that can be tested without a PDF.
 
 MuPDF diagnostics
 -----------------
@@ -40,28 +41,34 @@ MuPDF ever reworded a message, reinstating the CLEAN-on-corrupt bug.
 """
 
 import threading
+import unicodedata
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import pairwise
+from math import hypot, prod
 
 import pymupdf
 import pymupdf.mupdf as _mupdf
 
-from .models import BBox, ImageBox, PageContent, ShapeObject, TextSpan
+from .geometry import BBox, Point, Region, area, intersect, union
+from .models import Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
+from .pixels import PagePixels
 
 _MAX_UNICODE = 0x10FFFF
 
-_MAX_RECTS_PER_PATH = 200
-"""Rectangles in one path above which it is treated as artwork, not a redaction.
+_MIN_STROKE = 1.5
+"""pt. Thinner strokes are rules, underlines and box outlines. A pen that hides
+words is several points wide; a scribble of 2 pt lines can still add up."""
 
-The frame rule in `_solid_rects` compares every rectangle against every other, so
-cost grows quadratically within a single path. Measured before this cap: 15,000
-rectangles in one path took 44 s from a 29 KB file, which both the size and page
-caps let through. A redaction is one rectangle and a frame is two; 200 leaves
-three orders of magnitude of headroom while bounding the worst case to a few
-milliseconds per path.
-"""
+_CURVE_STEPS = 8
+_REPLACEMENT = "\ufffd"
+_FULL_BLOCK = "\u2588"
+_PAINTED_TYPES = ("fill-image", "fill-imgmask")
 
+# Where the letter comes in a contextual or display form of an ordinary one
+_FORMS = ((0xFB00, 0xFDFF), (0xFE70, 0xFEFE), (0x2E80, 0x2FDF))
 
 _diagnostics_lock = threading.Lock()
 """Serializes the capture window below.
@@ -125,127 +132,500 @@ def _bbox(raw) -> BBox:
     return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
 
-def _span_text(chars) -> str:
-    # Undecodable glyphs arrive as -1 and would break chr()
-    return "".join(chr(c[0]) for c in chars if 0 <= c[0] <= _MAX_UNICODE)
+def _decode(code: int) -> str:
+    """One character, safe to write anywhere. What the font cannot name becomes a
+    visible placeholder, because the letter is still there for a reader to uncover."""
+    if not 0 <= code <= _MAX_UNICODE or 0xD800 <= code <= 0xDFFF:
+        return _REPLACEMENT
+    char = chr(code)
+    if any(low <= code <= high for low, high in _FORMS):
+        return unicodedata.normalize("NFKC", char)
+    if unicodedata.category(char) in ("Cc", "Cf"):
+        return " " if char.isspace() else ""
+    return char
+
+
+_Known = tuple[str, BBox, int, int, bool]
+"""Text, inked box, reading order, line and whether a space comes before."""
+
+
+class _ReadingOrder:
+    """MuPDF's reading order, looked up by where each letter was painted.
+
+    The paint list says when a letter was painted but gives a tall font box and no
+    spaces. The text page gives the inked box, the spaces and the lines but not the
+    paint order. Both use the same origin for the same letter.
+
+    One glyph can stand for several letters. The text page then lists the others
+    after it, at the origin of whatever comes next, sometimes with a made up width.
+    So of all letters at one origin only the last can have a glyph of its own there.
+    """
+
+    _FLAGS = pymupdf.TEXT_ACCURATE_BBOXES | pymupdf.TEXT_PRESERVE_WHITESPACE
+
+    def __init__(self, page: pymupdf.Page, painted: Counter) -> None:
+        self._found: dict[tuple[int, int], list[_Known]] = defaultdict(list)
+        self._used: Counter = Counter()
+        self.rest: set[tuple[int, int]] = set()
+        """Origins of letters already counted as part of the one before."""
+        self._painted = painted
+        self.last_order = self.last_line = 0
+        for block in page.get_text("rawdict", flags=self._FLAGS)["blocks"]:
+            for line in block.get("lines", ()):
+                self.last_line += 1
+                self._read_line(
+                    [char for span in line["spans"] for char in span["chars"]]
+                )
+
+    def _read_line(self, chars: list[dict]) -> None:
+        space = False
+        owner = rest = None
+        keys = [self.key(char["origin"]) for char in chars]
+        for index, (char, key) in enumerate(zip(chars, keys, strict=True)):
+            self.last_order += 1
+            raw, box = char["c"], char["bbox"]
+            if raw.isspace():
+                space = True
+                continue
+            text = _decode(ord(raw)) if len(raw) == 1 else raw
+            thin = box[0] == box[2] and box[1] != box[3]
+            if _right_to_left(text):
+                if thin:
+                    continue
+            elif owner is not None:
+                follower = chars[index + 1]["c"] if index + 1 < len(keys) else " "
+                shared = not follower.isspace() and keys[index + 1] == key
+                # The same letter twice at one spot is one that was painted twice
+                shared = shared and not (follower == raw and self._painted[key] > 1)
+                if thin or key not in self._painted or shared:
+                    known = self._found[owner][-1]
+                    self._found[owner][-1] = (known[0] + text, *known[1:])
+                    self.rest.add(key)
+                    rest = text, key
+                    continue
+                if rest == (text, key) and unicodedata.category(raw[0])[0] == "M":
+                    text = ""  # a vowel sign listed with its cluster and again alone
+            owner, rest = key, None
+            self._found[key].append((text, box, self.last_order, self.last_line, space))
+            space = False
+
+    @staticmethod
+    def key(origin) -> tuple[int, int]:
+        return round(origin[0] * 50), round(origin[1] * 50)
+
+    def at(self, origin, text: str) -> _Known | None:
+        """The entry for a letter just met in the paint list.
+
+        Slides paint a new number over the old one at exactly the same spot, so
+        entries are handed out in the order they were painted, checked by letter.
+        """
+        x, y = self.key(origin)
+        for key in ((x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            entries = self._found.get(key)
+            if not entries:
+                continue
+            first = min(self._used[key], len(entries) - 1)
+            for index in (*range(first, min(first + 8, len(entries))), 0):
+                if entries[index][0][:1] == text[:1]:
+                    self._used[key] = index + 1
+                    return entries[index]
+            if len(entries) == 1 or text[:1] == _REPLACEMENT or _right_to_left(text):
+                self._used[key] = first + 1
+                return entries[first]
+        return None
+
+
+def _right_to_left(text: str) -> bool:
+    return any(unicodedata.bidirectional(char) in ("R", "AL") for char in text)
+
+
+def _glyphs(chars) -> list[tuple[str, tuple]]:
+    """Paint-list characters joined into glyphs. Entries without a glyph id are the
+    remaining letters of the ligature painted just before them."""
+    glyphs: list[tuple[str, tuple]] = []
+    for char in chars:
+        if char[1] == -1 and glyphs:
+            glyphs[-1] = (glyphs[-1][0] + _decode(char[0]), glyphs[-1][1])
+        else:
+            glyphs.append((_decode(char[0]), char))
+    return glyphs
+
+
+_LOW_LETTERS = frozenset("acemnorsuvwxz")
+_TAILS = frozenset("gjpqy,;()[]{}Q")
+
+
+def _estimated_ink(
+    text: str, origin, start: float, end: float, size: float, direction
+) -> list:
+    """Corners of roughly where a letter has ink, for text MuPDF gives no exact box
+    for. Heights are those of common book and office fonts, in parts of the size."""
+    top = 0.46 if set(text) <= _LOW_LETTERS else 0.70
+    low = -0.20 if set(text) & _TAILS else 0.0
+    dx, dy = direction
+    ox, oy = origin
+    return [
+        (ox + dx * along + dy * up * size, oy + dy * along - dx * up * size)
+        for along, up in ((start, low), (end, low), (end, top), (start, top))
+    ]
+
+
+def _exact(ink, font_box: BBox, text: str, direction) -> bool:
+    """Did MuPDF measure this letter? For some fonts it repeats the tall font box."""
+    if area(_bbox(ink)) <= 0:
+        return False
+    across = 1 if abs(direction[0]) > 0.5 else 0
+    tall = font_box[across + 2] - font_box[across]
+    return ord(text[0]) >= 0x2E80 or ink[across + 2] - ink[across] < 0.97 * tall
+
+
+def _chars(glyphs, reading: _ReadingOrder, size: float, direction, fallback_line: int):
+    straight = min(abs(direction[0]), abs(direction[1])) < 0.02
+    space = False
+    for index, (text, raw) in enumerate(glyphs):
+        if not text.strip():
+            space = space or bool(text)
+            continue
+        origin = (float(raw[2][0]), float(raw[2][1]))
+        known = reading.at(origin, text)
+        box = _bbox(raw[3])
+        order, line, space_before = reading.last_order + index + 1, fallback_line, space
+        if known is not None:
+            if _REPLACEMENT in text or not _right_to_left(text):
+                # Knows the letters behind ligatures and clusters. Not used for right
+                # to left letters, where it reverses those inside a ligature
+                text = known[0]
+            if not text:
+                continue
+            order, line, space_before = known[2], known[3], known[4] or space
+        elif reading.key(origin) in reading.rest:
+            continue
+        space = False
+        corners = None
+        if not straight:
+            after = glyphs[index + 1][1][2] if index + 1 < len(glyphs) else None
+            wide = (
+                hypot(after[0] - origin[0], after[1] - origin[1])
+                if after
+                else 0.5 * size
+            )
+            points = _estimated_ink(
+                text, origin, 0.0, min(wide, 1.2 * size), size, direction
+            )
+            corners = tuple(points)
+            box = union((x, y, x, y) for x, y in points)
+        elif known is not None and _exact(known[1], box, text, direction):
+            box = _bbox(known[1])
+        elif area(box) > 0:
+            middle = _estimated_ink(text, origin, 0.0, 0.01, size, direction)
+            low = union((x, y, x, y) for x, y in middle)
+            box = (
+                (box[0], low[1], box[2], low[3])
+                if abs(direction[0]) > 0.5
+                else (low[0], box[1], low[2], box[3])
+            )
+        yield Char(text, box, origin, space_before, order, line, corners)
 
 
 def _text_spans(page: pymupdf.Page):
     # get_texttrace is the only text API carrying seqno
-    for span in page.get_texttrace():
-        text = _span_text(span["chars"])
-        if not text.strip():
+    trace = page.get_texttrace()
+    painted = Counter(
+        _ReadingOrder.key(char[2])
+        for span in trace
+        for char in span["chars"]
+        if char[1] != -1
+    )
+    reading = _ReadingOrder(page, painted)
+    for number, span in enumerate(trace, 1):
+        glyphs = _glyphs(span["chars"])
+        size = float(span["size"])
+        direction = (float(span["dir"][0]), float(span["dir"][1]))
+        chars = tuple(
+            _chars(glyphs, reading, size, direction, reading.last_line + number)
+        )
+        if not chars:
             continue  # whitespace-only runs carry no recoverable secret
         opacity = span.get("opacity")
         yield TextSpan(
             bbox=_bbox(span["bbox"]),
-            text=text,
+            text="".join(text for text, _ in glyphs),
             paint_order=span["seqno"],
             render_mode=span["type"],
             opacity=1.0 if opacity is None else float(opacity),
+            chars=chars,
+            size=size,
+            direction=direction,
+            color=_rgb(span.get("color")),
         )
 
 
-def _intersect(a: BBox, b: BBox) -> BBox | None:
-    box = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
-    if box[0] >= box[2] or box[1] >= box[3]:
+def _rgb(raw) -> Color | None:
+    """Any colour PyMuPDF reports, as RGB."""
+    if raw is None:
         return None
-    return box
+    values = [float(v) for v in raw] if isinstance(raw, (tuple, list)) else [float(raw)]
+    if len(values) == 1:
+        return (values[0], values[0], values[0])
+    if len(values) == 3:
+        return (values[0], values[1], values[2])
+    if len(values) == 4:
+        c, m, y, k = values
+        return ((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k))
+    return None
 
 
-def _contains(outer: BBox, inner: BBox) -> bool:
-    return (
-        outer[0] <= inner[0]
-        and outer[1] <= inner[1]
-        and inner[2] <= outer[2]
-        and inner[3] <= outer[3]
+def _point(raw) -> Point:
+    return float(raw[0]), float(raw[1])
+
+
+def _polygons(items) -> list[list[Point]]:
+    """The subpaths of a drawing, curves flattened into short straight steps."""
+    polygons: list[list[Point]] = []
+    for item in items:
+        kind = item[0]
+        if kind == "re":
+            x0, y0, x1, y1 = _bbox(item[1])
+            corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            # The third value says which way round it was drawn, which decides
+            # whether a rectangle inside another one is a hole
+            polygons.append(corners if item[2] > 0 else corners[::-1])
+            continue
+        if kind == "qu":
+            quad = item[1]
+            polygons.append([_point(p) for p in (quad.ul, quad.ur, quad.lr, quad.ll)])
+            continue
+        points = [_point(p) for p in item[1:]]
+        if not polygons or polygons[-1][-1] != points[0] or items[0] is item:
+            polygons.append([points[0]])
+        if kind == "l":
+            polygons[-1].append(points[1])
+        else:
+            a, b, c, d = points
+            for step in range(1, _CURVE_STEPS):
+                t = step / _CURVE_STEPS
+                u = 1 - t
+                w = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
+                polygons[-1].append(
+                    (
+                        w[0] * a[0] + w[1] * b[0] + w[2] * c[0] + w[3] * d[0],
+                        w[0] * a[1] + w[1] * b[1] + w[2] * c[1] + w[3] * d[1],
+                    )
+                )
+            polygons[-1].append(d)
+    return polygons
+
+
+def _as_box(polygon: list[Point]) -> BBox | None:
+    """The polygon as a box, if it is exactly an upright rectangle."""
+    points = [p for i, p in enumerate(polygon) if p != polygon[i - 1]]
+    if len(points) != 4:
+        return None
+    x0, y0, x1, y1 = union((x, y, x, y) for x, y in points)
+    corners = {(x0, y0), (x1, y0), (x1, y1), (x0, y1)}
+    upright = all(
+        points[i][0] == points[i - 1][0] or points[i][1] == points[i - 1][1]
+        for i in range(4)
     )
+    return (x0, y0, x1, y1) if upright and set(points) == corners else None
 
 
-def _solid_rects(path) -> list[BBox]:
-    """The rectangles this path actually fills solidly.
+def _stroke_polygons(items, width: float, cap: int) -> list[list[Point]]:
+    """A thick line as the area its ink fills: one rectangle for each straight step."""
+    half = width / 2
+    polygons = []
+    for line in _polygons(items):
+        closed = any(item[0] in ("re", "qu") for item in items)
+        points = [*line, line[0]] if closed else line
+        last = len(points) - 2
+        for index, (a, b) in enumerate(pairwise(points)):
+            length = hypot(b[0] - a[0], b[1] - a[1])
+            if length == 0 and cap == 0:
+                continue
+            dx, dy = (
+                ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+                if length
+                else (1.0, 0.0)
+            )
+            # Joints and round or square ends reach past the end point
+            end = half * (0.8 if cap == 1 else 1.0 if cap == 2 else 0.0)
+            before = half * 0.8 if index or closed else end
+            after = half * 0.8 if index < last or closed else end
+            ax, ay = a[0] - dx * before, a[1] - dy * before
+            bx, by = b[0] + dx * after, b[1] + dy * after
+            nx, ny = -dy * half, dx * half
+            polygons.append(
+                [
+                    (ax + nx, ay + ny),
+                    (ax - nx, ay - ny),
+                    (bx - nx, by - ny),
+                    (bx + nx, by + ny),
+                ]
+            )
+    return polygons
 
-    Two corrections, both forced by measured false positives on real documents:
 
-    * Only `re` items count. A path's reported `rect` is the bounding box of all
-      its items, which for stroked vector art or a chart can span the page while
-      painting almost none of it.
-    * Nested rectangles within one path form a frame, not a block. Neither is
-      solid: the outer one has a hole punched in it, and the inner one *is* the
-      hole. Page borders drawn this way were the single largest source of false
-      positives in the corpus survey. Both are dropped, which errs toward a missed
-      detection rather than an accusation.
+class _Layers:
+    """The clips and transparency groups open around the current drawing."""
 
-    Non-rectangular filled paths (curves, polygons) are skipped: a redaction box
-    is a rectangle, and admitting arbitrary path bboxes is exactly what produced
-    the false positives. Noted as a limitation in docs/spike-notes.md.
+    def __init__(self) -> None:
+        self._open: list[tuple[int, BBox | None, Region | None, float, str]] = []
 
-    The frame test is pairwise, so a path carrying thousands of rectangles costs
-    quadratic time on a file small enough to pass every cap. Such a path is a
-    chart, a heatmap or a shaded table, never a redaction, so above
-    `_MAX_RECTS_PER_PATH` the path is dropped rather than filtered. That keeps the
-    per-page cost linear in total rectangle count and errs toward a missed
-    detection, which is the direction every other ambiguous case here takes.
-    """
-    rects = [_bbox(item[1]) for item in path.get("items", ()) if item[0] == "re"]
-    if len(rects) > _MAX_RECTS_PER_PATH:
-        return []
-    return [
-        rect
-        for i, rect in enumerate(rects)
-        if not any(
-            _contains(rect, other) or _contains(other, rect)
-            for j, other in enumerate(rects)
-            if i != j
-        )
-    ]
+    def enter(self, path) -> None:
+        level = path["level"]
+        self.leave(level)
+        if path["type"] == "group":
+            blend = path.get("blendmode") or "Normal"
+            self._open.append(
+                (level, None, None, float(path.get("opacity") or 0.0), blend)
+            )
+            return
+        raw = path.get("scissor") or path.get("rect")
+        # An inverted rectangle is how MuPDF says that nothing is left inside
+        empty = raw is None or raw[0] >= raw[2] or raw[1] >= raw[3]
+        box: BBox = (0.0, 0.0, 0.0, 0.0) if empty else _bbox(raw)
+        region = None
+        polygons = [p for p in _polygons(path.get("items") or ()) if len(p) > 2]
+        if polygons and not empty:
+            only = _as_box(polygons[0]) if len(polygons) == 1 else None
+            if only is None:
+                region = Region(polygons, bool(path.get("even_odd")))
+            else:
+                box = intersect(box, only) or (0.0, 0.0, 0.0, 0.0)
+        self._open.append((level, box, region, 1.0, "Normal"))
+
+    def leave(self, level: int) -> None:
+        while self._open and self._open[-1][0] >= level:
+            self._open.pop()
+
+    def clip(self, box: BBox) -> BBox | None:
+        clipped: BBox | None = box
+        for _, limit, _, _, _ in self._open:
+            if limit is not None and clipped is not None:
+                clipped = intersect(clipped, limit)
+        return clipped
+
+    @property
+    def regions(self) -> tuple[Region, ...]:
+        return tuple(region for _, _, region, _, _ in self._open if region is not None)
+
+    @property
+    def opacity(self) -> float:
+        return prod(opacity for _, _, _, opacity, _ in self._open)
+
+    @property
+    def blend(self) -> str:
+        return next((b for *_, b in reversed(self._open) if b != "Normal"), "Normal")
 
 
 def _shapes(page: pymupdf.Page):
-    """Yield solid filled rectangles, each already reduced to the region it paints.
+    """Yield every filled path and thick stroke, reduced to the area it paints.
 
-    `extended=True` additionally reports the clip stack. Without it a fill looks
-    like it covers its full rectangle even when clipped to a sliver elsewhere on
-    the page — a white rect with a bbox 202% of the page area, clipped to a band
-    that never touches the title it appeared to cover, was a real false positive.
+    `extended=True` additionally reports clips and transparency groups. Without the
+    clips a fill looks like it covers its full rectangle even when only a sliver of
+    it is painted elsewhere on the page. Without the groups a see-through highlight
+    looks like a solid box.
     """
-    clips: list[tuple[int, BBox]] = []
-
+    layers = _Layers()
     for path in page.get_drawings(extended=True):
-        level = path.get("level", 0)
-        while clips and clips[-1][0] >= level:
-            clips.pop()
-
-        if path.get("type") == "clip":
-            scissor = path.get("scissor") or path.get("rect")
-            if scissor is not None:
-                clips.append((level, _bbox(scissor)))
+        if path["type"] in ("clip", "group"):
+            layers.enter(path)
             continue
-
-        fill = path.get("fill")
-        if fill is None:
-            continue  # a stroke paints an outline, never a cover
-
-        alpha = path.get("fill_opacity")
-        for rect in _solid_rects(path):
-            painted: BBox | None = rect
-            for _, clip in clips:
-                painted = _intersect(painted, clip)
-                if painted is None:
-                    break
-            if painted is None:
-                continue
-            yield ShapeObject(
-                bbox=painted,
-                fill_color=tuple(float(c) for c in fill),
-                alpha=None if alpha is None else float(alpha),
-                paint_order=path["seqno"],
+        layers.leave(path.get("level", 0))
+        items = path.get("items") or []
+        fill, stroke = _rgb(path.get("fill")), _rgb(path.get("color"))
+        if fill is not None:
+            polygons = [p for p in _polygons(items) if len(p) > 2]
+            even_odd = bool(path.get("even_odd"))
+            yield from _painted(
+                polygons,
+                even_odd,
+                fill,
+                path.get("fill_opacity"),
+                path["seqno"],
+                layers,
+            )
+        width = float(path.get("width") or 0.0)
+        solid = (path.get("dashes") or "").startswith("[]")
+        if stroke is not None and solid and width >= _MIN_STROKE:
+            cap = int((path.get("lineCap") or (0,))[0])
+            order = path["seqno"] + (fill is not None)
+            yield from _painted(
+                _stroke_polygons(items, width, cap),
+                False,
+                stroke,
+                path.get("stroke_opacity"),
+                order,
+                layers,
             )
 
 
-def _images(page: pymupdf.Page):
-    for info in page.get_image_info():
-        yield ImageBox(bbox=_bbox(info["bbox"]))
+def _painted(
+    polygons, even_odd: bool, color: Color, alpha, order: int, layers: _Layers
+):
+    if not polygons:
+        return
+    opacity = (1.0 if alpha is None else float(alpha)) * layers.opacity
+    boxes = [_as_box(polygon) for polygon in polygons]
+    separate = len(boxes) == 1 or (not even_odd and _same_way_round(polygons))
+    pieces: list[tuple[BBox, Region | None]]
+    if separate and all(boxes):
+        # Every rectangle is solid on its own, so each can be looked up by itself
+        pieces = [(box, None) for box in boxes if box is not None]
+    else:
+        whole = Region(polygons, even_odd)
+        pieces = [(whole.bbox, whole)]
+    for box, region in pieces:
+        painted = layers.clip(box)
+        if painted is not None:
+            yield ShapeObject(
+                bbox=painted,
+                fill_color=color,
+                alpha=opacity,
+                paint_order=order,
+                region=region,
+                clips=layers.regions,
+                blend=layers.blend,
+            )
+
+
+def _same_way_round(polygons) -> bool:
+    turns = set()
+    for polygon in polygons:
+        turned = sum(
+            a[0] * b[1] - b[0] * a[1]
+            for a, b in zip(polygon, [*polygon[1:], polygon[0]], strict=True)
+        )
+        turns.add(turned > 0)
+    return len(turns) == 1
+
+
+def _block_letters(spans):
+    """Text redacted by typing full blocks over it: the letter itself is the cover."""
+    for span in spans:
+        if _FULL_BLOCK in span.text and span.render_mode == 0:
+            for char in span.chars:
+                if char.text == _FULL_BLOCK and char.corners is None:
+                    yield ShapeObject(
+                        char.bbox, span.color, span.opacity, span.paint_order
+                    )
+
+
+def _images(page: pymupdf.Page, operations):
+    """Pictures and gradients. A picture gets a paint order only if the list of
+    paint operations agrees with MuPDF's own list of pictures on this page."""
+    listed = sum(kind in _PAINTED_TYPES for kind, *_ in operations)
+    known = page.get_image_info()
+    trusted = listed >= len(known)
+    if not trusted:
+        for info in known:
+            yield ImageBox(_bbox(info["bbox"]))
+    for order, (kind, box, *_) in enumerate(operations):
+        if kind in _PAINTED_TYPES and trusted:
+            yield ImageBox(_bbox(box), order)
+        elif kind == "fill-shade":
+            whole = page.cropbox
+            yield ImageBox((0.0, 0.0, whole.width, whole.height), order, gradient=True)
 
 
 def _redactions(page: pymupdf.Page):
@@ -264,7 +644,14 @@ def _redactions(page: pymupdf.Page):
     test, since that is MuPDF behaviour rather than a guarantee we control).
     """
     for annot in page.annots(types=[pymupdf.PDF_ANNOT_REDACT]):
-        yield _bbox(annot.rect)
+        corners = annot.vertices or []
+        lines = [corners[i : i + 4] for i in range(0, len(corners) - 3, 4)]
+        if lines:
+            # One mark over several lines lists each line's own area
+            for line in lines:
+                yield union((x, y, x, y) for x, y in map(_point, line))
+        else:
+            yield _bbox(annot.rect)
 
 
 def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
@@ -277,12 +664,16 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
     """
     try:
         with _mupdf_errors() as errors:
+            spans = tuple(_text_spans(page))
+            operations = page.get_bboxlog()
             content = PageContent(
                 page_number=page_number,
-                spans=tuple(_text_spans(page)),
-                shapes=tuple(_shapes(page)),
-                images=tuple(_images(page)),
+                spans=spans,
+                shapes=(*_shapes(page), *_block_letters(spans)),
+                images=tuple(_images(page, operations)),
                 redactions=tuple(_redactions(page)),
+                painted=tuple(box for _, box, *_ in operations),
+                pixels=PagePixels(page.parent, page_number, _diagnostics_lock),
             )
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
         return PageContent(

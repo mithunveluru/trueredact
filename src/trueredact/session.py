@@ -30,7 +30,9 @@ class EngineError(Exception):
 class Session:
     def __init__(self, data: bytes, *, max_pages: int, max_bytes: int) -> None:
         try:
-            self._doc = load_bytes(bytes(data), max_bytes=max_bytes, max_pages=max_pages)
+            self._doc = load_bytes(
+                bytes(data), max_bytes=max_bytes, max_pages=max_pages
+            )
         except LoadError as exc:
             raise EngineError(exc.code, str(exc)) from exc
         self._pages: dict[int, dict] = {}
@@ -94,7 +96,9 @@ class Session:
         pixels = rect.width * rect.height * scale * scale
         if pixels > _MAX_RENDER_PIXELS:
             scale *= (_MAX_RENDER_PIXELS / pixels) ** 0.5
-        return loaded.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
+        return loaded.get_pixmap(
+            matrix=pymupdf.Matrix(scale, scale), alpha=False
+        ).tobytes("png")
 
     def close(self) -> None:
         if not self._doc.is_closed:
@@ -110,7 +114,9 @@ class Session:
             codes.append("pictures")
         if self._doc.embfile_count():
             codes.append("attachments")
-        details = {k: v for k, v in (self._doc.metadata or {}).items() if k not in _TECHNICAL}
+        details = {
+            k: v for k, v in (self._doc.metadata or {}).items() if k not in _TECHNICAL
+        }
         if any(details.values()):
             codes.append("properties")
         codes.append("uncovered_names")
@@ -146,20 +152,14 @@ def _whole_page(page: int, code: str, reason: str) -> dict:
 def _finding_to_dict(finding: Finding, page: pymupdf.Page) -> dict:
     text = finding.recovered_text or ""
     leak = finding.verdict is Verdict.FAKE_REDACTION
-    if leak:
-        code = "covered" if finding.shape else "redact_mark"
-    elif not finding.covered:
-        code = "no_text" if "no extractable text" in finding.reason else "unreadable"
-    else:
-        code = "order_unknown" if finding.shape else "image_over"
     return {
         "page": finding.page_number,
         "verdict": "leak" if leak else "uncertain",
-        "code": code,
+        "code": finding.code,
         "text": text,
         "words": len(text.split()),
         "boxes": [_displayed(c.bbox, page) for c in finding.covered],
-        "cover": [_displayed(finding.shape.bbox, page)] if finding.shape else [],
+        "cover": [_displayed(box, page) for box in finding.covers],
         "fixable": bool(finding.covered),
         "reason": finding.reason,
     }
@@ -171,5 +171,10 @@ def _displayed(box, page: pymupdf.Page) -> list[float]:
     width, height = page.rect.width, page.rect.height
     return [
         round(min(max(value, 0.0), 1.0), 6)
-        for value in (rect.x0 / width, rect.y0 / height, rect.x1 / width, rect.y1 / height)
+        for value in (
+            rect.x0 / width,
+            rect.y0 / height,
+            rect.x1 / width,
+            rect.y1 / height,
+        )
     ]

@@ -41,11 +41,10 @@ def verdicts(pdf_bytes):
 # ------------------------------------------------------ multiple / overlapping
 
 
-def test_several_overlapping_covers_all_report():
-    findings = scan(fx.overlapping_covers())
-    assert all(f.verdict is Verdict.FAKE_REDACTION for f in findings)
-    assert len(findings) >= 2
-    assert all(f.recovered_text == fx.SECRET for f in findings)
+def test_several_overlapping_covers_report_the_text_once():
+    (finding,) = scan(fx.overlapping_covers())
+    assert finding.verdict is Verdict.FAKE_REDACTION
+    assert finding.recovered_text == fx.SECRET
 
 
 # ------------------------------------------------------------------ opacity
@@ -67,7 +66,9 @@ def test_barely_transparent_tint_is_not_a_cover():
 def test_shaded_table_cells_under_their_own_text_are_clean():
     """The classic false-positive shape: every cell filled, text written after."""
     findings = scan(fx.filled_table())
-    assert [f.verdict for f in findings] == [Verdict.CLEAN], [f.reason for f in findings]
+    assert [f.verdict for f in findings] == [Verdict.CLEAN], [
+        f.reason for f in findings
+    ]
 
 
 # --------------------------------------------------------------- cropped pages
@@ -138,19 +139,14 @@ def test_a_leak_is_not_reported_twice_when_a_shape_and_a_mark_agree():
     assert len(leaks) == 1, [f.reason for f in leaks]
 
 
-# ------------------------------------------------------- known limitation
+# ------------------------------------------------------------- tilted covers
 
 
-def test_tilted_cover_is_not_detected_known_limitation():
-    """A rotated rectangle is reported as four line segments, not an `re`.
-
-    This asserts the limitation rather than the desired behaviour: if MuPDF ever
-    starts reporting transformed rectangles as rectangles, this fails and the
-    limitation can be removed from the docs.
-    """
-    page = content(fx.tilted_cover())
-    assert page.shapes == (), "a transformed rect is expected to be unrecognisable"
-    assert [f.verdict for f in detect_page(page)] == [Verdict.CLEAN]
+def test_a_tilted_cover_reports_only_what_it_really_covers():
+    """Its bounding box takes in the whole text, its paint only the first word."""
+    (finding,) = detect_page(content(fx.tilted_cover()))
+    assert finding.verdict is Verdict.FAKE_REDACTION
+    assert finding.recovered_text == "SECRET"
 
 
 # ------------------------------------------------------------ corrupted pages

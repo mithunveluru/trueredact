@@ -59,12 +59,14 @@ def test_fake_redaction_inside_a_form_xobject_is_caught(tmp_path):
         "blank_page",
         "framed_text",
         "clipped_cover",
-        "slide_build",
+        "slide_build_in_place",
     ],
 )
 def test_no_false_positives(tmp_path, name):
     findings = scan(tmp_path, fx.ALL[name]())
-    assert [f.verdict for f in findings] == [Verdict.CLEAN], [f.reason for f in findings]
+    assert [f.verdict for f in findings] == [Verdict.CLEAN], [
+        f.reason for f in findings
+    ]
 
 
 def test_properly_redacted_really_did_remove_the_text(tmp_path):
@@ -81,10 +83,21 @@ def test_properly_redacted_really_did_remove_the_text(tmp_path):
         doc.close()
 
 
-def test_text_under_an_image_is_reported_uncertain_not_clean(tmp_path):
-    (finding,) = scan(tmp_path, fx.image_cover())
+def test_text_under_a_busy_image_is_reported_uncertain_not_clean(tmp_path):
+    (finding,) = scan(tmp_path, fx.photo_over_text())
     assert finding.verdict is Verdict.UNCERTAIN
     assert finding.covered[0].text == fx.SECRET
+
+
+def test_text_under_a_plain_image_painted_later_is_a_leak(tmp_path):
+    (finding,) = scan(tmp_path, fx.image_cover())
+    assert finding.verdict is Verdict.FAKE_REDACTION
+    assert finding.recovered_text == fx.SECRET
+
+
+def test_text_painted_again_somewhere_else_is_uncertain(tmp_path):
+    (finding,) = scan(tmp_path, fx.slide_build())
+    assert (finding.verdict, finding.code) == (Verdict.UNCERTAIN, "repeated")
 
 
 def test_multipage_findings_carry_the_right_page_numbers(tmp_path):

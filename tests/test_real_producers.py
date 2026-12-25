@@ -1,0 +1,58 @@
+"""Files made by programs people use, checked for the exact words that leak.
+
+tests/fixtures/real/make.py says what each file shows. All names are invented.
+"""
+
+from pathlib import Path
+
+import pymupdf
+import pytest
+
+from trueredact.core.detector import detect_document
+from trueredact.core.extractor import extract_document
+from trueredact.core.models import Verdict
+
+REAL = Path(__file__).parent / "fixtures" / "real"
+
+
+def scan(name):
+    doc = pymupdf.open(REAL / f"{name}.pdf")
+    try:
+        return detect_document(extract_document(doc))
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize(
+    "name, hidden",
+    [
+        ("chrome-part", ["John Smith"]),
+        ("libreoffice-part", ["John Smith"]),
+        ("pdftex-part", ["Griffin Affleck"]),
+        ("chrome-styles", ["Mary Jones", "Peter Brown", "Clara Stone", "Oliver Marsh"]),
+        # A thick pen line, then two boxes over one name. The yellow glass is no cover
+        ("libreoffice-styles", ["Mary Jones", "Peter Brown"]),
+        ("libreoffice-lines", ["Mary Jones", "Carl Young", "Nina Drake"]),
+        (
+            "chrome-scripts",
+            [
+                "office efficient",
+                "محمد الأحمد",
+                "राहुल शर्मा",
+                "太郎",
+                "王小明",
+                "Иван Петров",
+                "דוד כהן 42",
+            ],
+        ),
+    ],
+)
+def test_exactly_the_covered_words_come_back(name, hidden):
+    findings = scan(name)
+    assert {f.verdict for f in findings} == {Verdict.FAKE_REDACTION}
+    assert sorted(f.recovered_text for f in findings) == sorted(hidden)
+
+
+def test_highlights_and_labels_are_not_covers():
+    """Multiply, 50 percent yellow, yellow behind text, and white text on black."""
+    assert [f.verdict for f in scan("chrome-highlight")] == [Verdict.CLEAN]

@@ -1,17 +1,30 @@
-"""The detection core: does live text sit underneath something that hides it?
+"""The detection core: which letters can still be read out of the file but not seen?
 
-Pure and deterministic. No I/O, no PyMuPDF, no globals — it consumes `PageContent`
-and returns `Finding`s, which is what lets the highest-risk logic in the project be
-tested exhaustively with hand-built objects and no PDF parsing at all.
+Pure and deterministic. No I/O and no PyMuPDF: it consumes `PageContent` and returns
+`Finding`s, so the highest-risk logic in the project can be tested with hand-built
+objects. The rendered page is reachable only through the small `Pixels` interface,
+and everything still works, more cautiously, without it.
 
-The finding is a structural fact, not an inference: *this* span, at *this* bbox,
-was painted at sequence N, and a filled opaque shape painted later at sequence M > N
-covers X% of it, and the span's text is still extractable. Every number in a
-`Finding` is re-derivable by hand from the file.
+One page goes through five steps:
+
+1. every letter is compared with what was painted over it (`_Page.classify`)
+2. covers that turn out to be see-through on the rendered page are thrown out
+3. hidden letters next to each other become pieces of a line, in reading order
+4. pieces under the same cover become one finding
+5. a piece that can also be read elsewhere on the page is marked down to UNCERTAIN
 """
 
+import unicodedata
+from bisect import bisect_right
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from math import hypot, inf
+
+from .geometry import BBox, Grid, Point, area, coverage, intersect, union
 from .models import (
-    BBox,
+    Char,
+    Color,
     CoveredSpan,
     Finding,
     PageContent,
@@ -20,297 +33,1149 @@ from .models import (
     Verdict,
 )
 
-CANDIDATE_MIN_AREA = 200.0
-"""pt². A shape has to be big enough to actually hide a word. 200 pt² is roughly
-20x10 pt — one short word at 10 pt type. Below this a filled path is a rule, an
-underline, a bullet, or a vector-traced glyph fragment; the Phase 1 corpus survey
-found real glyph-fragment fills at 15-51 pt². Raising the floor much further would
-start missing genuinely small redactions (a covered initial, a short ID)."""
+COVERED = 0.7
+"""Share of a letter's ink that must be hidden to call it covered. A box drawn by
+hand often leaves the tail of a g or y, which is about a quarter of its height."""
 
-COVERAGE_THRESHOLD = 0.85
-"""Fraction of a text span's own bbox that must fall inside the covering region.
-Not 1.0: a hand-drawn box routinely clips a descender or an accent while still
-hiding the word. Not much lower: at ~0.5 a box overlapping an adjacent column
-would start implicating text it does not actually hide."""
+TOUCHED = 0.4
+"""Below this a letter counts as readable. A strike-through hides about 15 percent
+of a letter, a heavy one 25, and a box that slips onto the next line up to a third.
+Between the two numbers nobody can say, so the result is UNCERTAIN."""
 
-OPACITY_THRESHOLD = 0.5
-"""Fill alpha at or above which a shape counts as a visual cover. A
-semi-transparent 'redaction' is still counted, because it is arguably the worse
-failure — visually leaky *and* programmatically extractable."""
+OPAQUE = 0.9
+"""Opacity from which any fill hides text."""
+
+DARK_OPAQUE = 0.5
+"""Opacity from which a dark fill counts as a cover. Someone who draws a dark box
+meant to hide the text, and one that is both see-through and copyable is worse, not
+better. A light fill this thin is a highlighter."""
+
+_DARK = 0.4
+_HIDDEN_CONTRAST = 0.15
+_SAME_COLOR = 0.08
+_WORK_LIMIT = 2_500_000
+"""Comparisons per page before giving up with an UNCERTAIN result. A page of dense
+text under a hundred boxes needs well under one million."""
+
+_STEPS_ALONG, _STEPS_UP = 5, 8
+_MIN_REPEAT = 3
+"""Letters a hidden text needs before finding it elsewhere means anything."""
+
+_HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND = (
+    "hidden",
+    "partly",
+    "order",
+    "picture",
+    "flat_picture",
+    "blend",
+)
+_CODES = {
+    _PARTLY: "partly_covered",
+    _ORDER: "order_unknown",
+    _PICTURE: "image_over",
+    _BLEND: "blend_unknown",
+}
 
 
-def _area(box: BBox) -> float:
-    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+class _TooMuchWork(Exception):
+    pass
 
 
-def _intersection_area(a: BBox, b: BBox) -> float:
-    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(
-        0.0, min(a[3], b[3]) - max(a[1], b[1])
-    )
+# --------------------------------------------------------------- what hides text
 
 
-def coverage(inner: BBox, outer: BBox) -> float:
-    """Fraction of `inner` that lies inside `outer`, in 0..1.
-
-    A degenerate `inner` (zero width or height) has no area to cover, so it returns
-    0.0 and is never flagged. That direction is chosen deliberately: an
-    undecidable geometry should produce a missed detection, never an accusation.
-    """
-    area = _area(inner)
-    if area <= 0.0:
-        return 0.0
-    return _intersection_area(inner, outer) / area
+def _brightness(color: Color) -> float:
+    return 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
 
 
-def is_redaction_candidate(shape: ShapeObject) -> bool:
-    """Could this shape plausibly be someone's attempt at a redaction box?
+def _burn(back: float, front: float) -> float:
+    return 1.0 if back >= 1 else 0.0 if front <= 0 else 1 - min(1.0, (1 - back) / front)
 
-    Note what is *not* tested: fill colour. The plan suggested restricting
-    candidates to near-black/near-white fills, but paint order plus coverage
-    already establish that the text is hidden, and colour only hints at intent. A
-    dark-blue box over a name leaks exactly as much as a black one. The fill is
-    reported as evidence instead of used as a filter. See DECISIONS.md.
+
+def _dodge(back: float, front: float) -> float:
+    return 0.0 if back <= 0 else 1.0 if front >= 1 else min(1.0, back / (1 - front))
+
+
+def _hard(back: float, front: float) -> float:
+    return 2 * back * front if front <= 0.5 else 1 - 2 * (1 - back) * (1 - front)
+
+
+_BLENDS: dict[str, Callable[[float, float], float]] = {
+    "Normal": lambda b, f: f,
+    "Compatible": lambda b, f: f,
+    "Multiply": lambda b, f: b * f,
+    "Screen": lambda b, f: b + f - b * f,
+    "Darken": min,
+    "Lighten": max,
+    "ColorBurn": _burn,
+    "ColorDodge": _dodge,
+    "HardLight": _hard,
+    "Overlay": lambda b, f: _hard(f, b),
+    "SoftLight": lambda b, f: b,
+    "Difference": lambda b, f: abs(b - f),
+    "Exclusion": lambda b, f: b + f - 2 * b * f,
+    "Hue": lambda b, f: b,
+    "Saturation": lambda b, f: b,
+    "Color": lambda b, f: b,
+    "Luminosity": lambda b, f: f,
+}
+
+
+def hides(shape: ShapeObject) -> bool | None:
+    """Would black text on white paper vanish under this? None for an unknown blend.
+
+    The colour itself is never a reason to skip a shape: a dark blue box, or a white
+    one on white paper, hides exactly as much as a black one.
     """
     if shape.fill_color is None:
-        return False  # a stroke-only outline covers nothing
-    if shape.alpha is not None and shape.alpha < OPACITY_THRESHOLD:
         return False
-    # alpha None means no explicit alpha so PDF default 1.0
-    return _area(shape.bbox) >= CANDIDATE_MIN_AREA
-
-
-def _covered_span(span: TextSpan, region: BBox) -> CoveredSpan | None:
-    ratio = coverage(span.bbox, region)
-    if ratio < COVERAGE_THRESHOLD:
+    blend = _BLENDS.get(shape.blend)
+    if blend is None:
         return None
-    return CoveredSpan(
-        text=span.text,
-        bbox=span.bbox,
-        coverage=ratio,
-        paint_order=span.paint_order,
-        render_mode=span.render_mode,
+    alpha = 1.0 if shape.alpha is None else shape.alpha
+    left = max(abs(blend(1.0, c) - blend(0.0, c)) for c in shape.fill_color)
+    if left > _HIDDEN_CONTRAST:
+        return False
+    return alpha >= OPAQUE or (
+        alpha >= DARK_OPAQUE and _brightness(shape.fill_color) < _DARK
     )
+
+
+# ------------------------------------------------------------------- one letter
+
+
+@dataclass(slots=True, eq=False)
+class _Letter:
+    char: Char
+    span: TextSpan
+    size: float
+    along: float
+    """Where the letter starts and ends in writing direction, and its baseline."""
+    end: float
+    base: float
+    state: str = ""
+    share: float = 0.0
+    covers: list[int] = field(default_factory=list)
+    """Indices into `_Page.covers`, the most important first."""
+    behind: ShapeObject | None = None
+
+    @property
+    def seen(self) -> bool:
+        return (
+            not self.state and self.span.render_mode != 3 and self.span.opacity > 0.05
+        )
+
+
+@dataclass(slots=True)
+class _Cover:
+    box: BBox
+    order: float
+    shape: ShapeObject | None
+    """None for a removal mark, which lies above everything."""
+
+    def contains(self, x: float, y: float) -> bool:
+        if self.shape is not None:
+            return self.shape.paints(x, y)
+        return self.box[0] <= x <= self.box[2] and self.box[1] <= y <= self.box[3]
+
+    @property
+    def plain(self) -> bool:
+        return self.shape is None or (
+            self.shape.region is None and not self.shape.clips
+        )
+
+
+def _spread(span: TextSpan, line: int) -> tuple[Char, ...]:
+    """Letters for a span that came without any, evenly spaced over its box."""
+    x0, y0, x1, y1 = span.bbox
+    step = (x1 - x0) / max(len(span.text), 1)
+    chars, space = [], False
+    for index, text in enumerate(span.text):
+        if text.isspace():
+            space = True
+            continue
+        box = (x0 + index * step, y0, x0 + (index + 1) * step, y1)
+        chars.append(Char(text, box, (box[0], y1), space, index, -line))
+        space = False
+    return tuple(chars)
+
+
+def _letter(char: Char, span: TextSpan) -> _Letter | None:
+    if area(char.bbox) <= 0:
+        return None  # nothing there that could be covered
+    dx, dy = span.direction
+    x0, y0, x1, y1 = char.bbox
+    size = span.size or (y1 - y0 if abs(dx) >= abs(dy) else x1 - x0)
+    corners = char.corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    reach = [x * dx + y * dy for x, y in corners]
+    base = char.origin[1] * dx - char.origin[0] * dy
+    return _Letter(char, span, max(size, 0.01), min(reach), max(reach), base)
+
+
+def _patch(letter: _Letter) -> BBox:
+    """The area to look at on the rendered page. A dash or dot is too small to judge
+    alone, so it gets a little of its surroundings."""
+    x0, y0, x1, y1 = letter.char.bbox
+    grow_x = max(0.0, 0.3 * letter.size - (x1 - x0)) / 2
+    grow_y = max(0.0, 0.45 * letter.size - (y1 - y0)) / 2
+    return (x0 - grow_x, y0 - grow_y, x1 + grow_x, y1 + grow_y)
+
+
+def _samples(char: Char) -> list[Point]:
+    """Points spread over the inked area, following the slope of tilted text."""
+    x0, y0, x1, y1 = char.bbox
+    a, b, _, d = char.corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    points = []
+    for i in range(_STEPS_ALONG):
+        s = (i + 0.5) / _STEPS_ALONG
+        for j in range(_STEPS_UP):
+            t = (j + 0.5) / _STEPS_UP
+            points.append(
+                (
+                    a[0] + s * (b[0] - a[0]) + t * (d[0] - a[0]),
+                    a[1] + s * (b[1] - a[1]) + t * (d[1] - a[1]),
+                )
+            )
+    return points
+
+
+# --------------------------------------------------------------------- one page
+
+
+class _Page:
+    def __init__(self, page: PageContent) -> None:
+        self.page = page
+        self.work = 0
+        self.letters = [
+            letter
+            for number, span in enumerate(page.spans, 1)
+            for char in (span.chars or _spread(span, number))
+            if (letter := _letter(char, span)) is not None
+        ]
+        self.covers = self._make_covers()
+        self._index_covers()
+        self.painted_grid: Grid | None = None
+        self.images = page.images
+        self.image_grid = Grid()
+        for index, image in enumerate(self.images):
+            self.image_grid.add(index, image.bbox)
+
+    def spend(self, amount: int = 1) -> None:
+        self.work += amount
+        if self.work > _WORK_LIMIT:
+            raise _TooMuchWork
+
+    # covers
+
+    def _make_covers(self) -> list[_Cover]:
+        """Everything that may hide text, lowest first, identical boxes only once."""
+        kept: dict[tuple, _Cover] = {}
+        self.see_through: list[ShapeObject] = []
+        self.unknown: list[ShapeObject] = []
+        for shape in self.page.shapes:
+            hiding = hides(shape)
+            if hiding is None:
+                self.unknown.append(shape)
+            elif not hiding:
+                if shape.fill_color is not None:
+                    self.see_through.append(shape)
+            else:
+                exact = shape.region is not None or shape.clips
+                key = (shape.bbox, id(shape) if exact else None)
+                if key not in kept or kept[key].order < shape.paint_order:
+                    kept[key] = _Cover(shape.bbox, shape.paint_order, shape)
+        covers = sorted(kept.values(), key=lambda cover: cover.order)
+        return covers + [
+            _Cover(box, inf, None) for box in dict.fromkeys(self.page.redactions)
+        ]
+
+    def _index_covers(self) -> None:
+        self.grid = Grid()
+        for index, cover in enumerate(self.covers):
+            self.grid.add(index, cover.box)
+
+    def _over(self, letter: _Letter) -> list[int]:
+        """Covers painted with or after the letter that touch it, topmost first."""
+        box, order = letter.char.bbox, letter.span.paint_order
+        found = set()
+        for cell in self.grid.lists(box):
+            for index in reversed(cell):
+                cover = self.covers[index]
+                if cover.order < order:
+                    break
+                self.spend()
+                other = cover.box
+                if (
+                    other[0] < box[2]
+                    and box[0] < other[2]
+                    and other[1] < box[3]
+                    and box[1] < other[3]
+                ):
+                    found.add(index)
+                    if (
+                        cover.plain
+                        and cover.order > order
+                        and coverage(box, other) >= 0.999
+                    ):
+                        # Nothing below this one can matter any more
+                        return sorted((i for i in found if i >= index), reverse=True)
+        return sorted(found, reverse=True)
+
+    def _share(self, letter: _Letter, covers: list[int]) -> tuple[float, list[int]]:
+        """How much of the letter these covers hide together, most important first."""
+        box = letter.char.bbox
+        if letter.char.corners is None:
+            for index in covers:
+                if self.covers[index].plain:
+                    share = coverage(box, self.covers[index].box)
+                    if share >= 0.999 or (len(covers) == 1 and share > 0):
+                        return share, [index]
+        points = _samples(letter.char)
+        total = len(points)
+        left = points
+        gains: list[tuple[int, int]] = []
+        for index in covers:
+            cover = self.covers[index]
+            shape = cover.shape
+            price = 1
+            for region in (shape.region, *shape.clips) if shape is not None else ():
+                if region is not None:
+                    price += region.cost(points[0][1])
+            self.spend(len(left) * price)
+            rest = [p for p in left if not cover.contains(*p)]
+            if len(rest) < len(left):
+                gains.append((len(left) - len(rest), index))
+                left = rest
+            if not left:
+                break
+        gains.sort(key=lambda gain: (-gain[0], -gain[1]))
+        return 1 - len(left) / total, [index for _, index in gains]
+
+    def classify(self) -> None:
+        for letter in self.letters:
+            self.spend()
+            letter.state, letter.share, letter.covers = "", 0.0, []
+            over = self._over(letter)
+            if not over:
+                continue
+            later = [i for i in over if self.covers[i].order > letter.span.paint_order]
+            share, used = self._share(letter, later) if later else (0.0, [])
+            if share < COVERED and len(later) < len(over):
+                level, together = self._share(letter, over)
+                if level >= COVERED:
+                    letter.state, letter.share, letter.covers = _ORDER, level, together
+                    continue
+            if share >= TOUCHED:
+                letter.state = _HIDDEN if share >= COVERED else _PARTLY
+                letter.share, letter.covers = share, used
+
+    def drop_disproved_covers(self) -> bool:
+        """Check covers against the rendered page. True if any had to go.
+
+        If letters under a cover still show with strong contrast, and nothing was
+        painted there afterwards, the cover does not hide anything. Soft masks and
+        fills clipped to a letter shape look solid in the drawing list.
+        """
+        pixels = self.page.pixels
+        if pixels is None:
+            return False
+        under: dict[int, list[_Letter]] = defaultdict(list)
+        for letter in self.letters:
+            if (
+                letter.state == _HIDDEN
+                and len(letter.covers) == 1
+                and letter.share > 0.98
+            ):
+                under[letter.covers[0]].append(letter)
+        bogus = set()
+        for index, letters in under.items():
+            cover = self.covers[index]
+            alpha = 1.0 if cover.shape is None else cover.shape.alpha
+            if cover.shape is None or (alpha is not None and alpha < OPAQUE):
+                continue
+            showing = unclear = checked = 0
+            for letter in letters[:: max(1, len(letters) // 24)]:
+                box = letter.char.bbox
+                self.spend(50)
+                look = pixels.look(box)
+                if look is None or self._painted_after(box, cover.order):
+                    continue
+                checked += 1
+                showing += not look[0] and look[2] - look[1] >= 100
+                unclear += not look[0]
+            if showing >= 2 and showing >= 0.8 * checked:
+                bogus.add(index)
+            elif checked and unclear >= 0.5 * checked:
+                for letter in letters:
+                    letter.state = _BLEND
+        if bogus:
+            self.covers = [c for i, c in enumerate(self.covers) if i not in bogus]
+            self._index_covers()
+        return bool(bogus)
+
+    def _painted_after(self, box: BBox, order: float) -> bool:
+        if self.painted_grid is None:
+            self.painted_grid = Grid()
+            for index, painted in enumerate(self.page.painted):
+                self.painted_grid.add(index, painted)
+        for cell in self.painted_grid.lists(box):
+            for index in reversed(cell):
+                if index <= order:
+                    break
+                self.spend()
+                if intersect(box, self.page.painted[index]):
+                    return True
+        return False
+
+    def check_see_through(self) -> None:
+        """Letters under a highlight or an unknown blend: ask the rendered page."""
+        shapes = self.see_through + self.unknown
+        if not shapes:
+            return
+        grid = Grid()
+        for index, shape in enumerate(shapes):
+            grid.add(index, shape.bbox)
+        marks_start = len(self.covers)
+        added: dict[int, int] = {}
+        for letter in self.letters:
+            if letter.state or letter.span.render_mode == 3:
+                continue
+            box = letter.char.bbox
+            near = {i for cell in grid.lists(box) for i in cell}
+            self.spend(len(near) + 1)
+            for index in sorted(near, reverse=True):
+                shape = shapes[index]
+                if (
+                    shape.paint_order <= letter.span.paint_order
+                    or coverage(box, shape.bbox) < COVERED
+                    or not shape.paints((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+                ):
+                    continue
+                look = (
+                    self.page.pixels.look(_patch(letter)) if self.page.pixels else None
+                )
+                known = index < len(self.see_through)
+                if look is None and known:
+                    continue
+                if look is not None and not look[0]:
+                    break
+                if index not in added:
+                    added[index] = marks_start + len(added)
+                    self.covers.append(_Cover(shape.bbox, shape.paint_order, shape))
+                letter.state = _BLEND if look is None else _HIDDEN
+                letter.share, letter.covers = 1.0, [added[index]]
+                break
+
+    # pictures, and text nobody can see
+
+    def check_pictures(self) -> None:
+        if not self.images:
+            return
+        pixels = self.page.pixels
+        for letter in self.letters:
+            if letter.state:
+                continue
+            box, span = letter.char.bbox, letter.span
+            over = under = gradient = False
+            for cell in self.image_grid.lists(box):
+                for index in cell:
+                    self.spend()
+                    image = self.images[index]
+                    if coverage(box, image.bbox) < COVERED:
+                        continue
+                    if (
+                        image.paint_order is None
+                        or image.paint_order > span.paint_order
+                    ):
+                        gradient = gradient or image.gradient
+                        over = over or not image.gradient
+                    else:
+                        under = under or not image.gradient
+            look = (
+                pixels.look(_patch(letter))
+                if pixels and (over or under or gradient)
+                else None
+            )
+            if span.render_mode == 3 or span.opacity <= 0.05:
+                # Recognised text lies invisibly on a scan. The scan shows the same
+                # letters, except where somebody blacked them out
+                if look is not None and look[0] and (over or under):
+                    letter.state = _FLAT_PICTURE
+                elif look is None and over:
+                    letter.state = _PICTURE
+            elif look is not None and look[0] and (over or gradient):
+                letter.state = _FLAT_PICTURE
+            elif over and (
+                look is None or not (pixels and pixels.shows_through(_patch(letter)))
+            ):
+                self.spend(20)
+                letter.state = _PICTURE
+            if letter.state:
+                letter.share = 1.0
+
+    def check_same_color(self) -> None:
+        """Black on black, white on white: painted last and still invisible."""
+        colors = {
+            s.color
+            for s in self.page.spans
+            if s.color is not None and s.render_mode != 3
+        }
+        pixels = self.page.pixels
+        backs = [
+            s
+            for s in self.page.shapes
+            if s.fill_color is not None
+            and min(s.bbox[2] - s.bbox[0], s.bbox[3] - s.bbox[1]) >= 3
+            and hides(s)
+        ]
+        twins = {
+            c for c in colors if any(_alike(c, s.fill_color) for s in _distinct(backs))
+        }
+        grid = Grid()
+        if twins:
+            for index, shape in enumerate(backs):
+                grid.add(index, shape.bbox)
+        for letter in self.letters:
+            if letter.state:
+                continue
+            box, span = letter.char.bbox, letter.span
+            invisible = span.render_mode == 3 or span.opacity <= 0.05
+            if invisible:
+                if pixels is None or any(
+                    intersect(box, self.images[i].bbox)
+                    for cell in self.image_grid.lists(box)
+                    for i in cell
+                ):
+                    continue
+                look = pixels.look(_patch(letter))
+                if look is not None and look[0]:
+                    letter.state, letter.share = _HIDDEN, 1.0
+                continue
+            if span.color is None:
+                continue
+            behind = None
+            if span.color in twins:
+                near = {i for cell in grid.lists(box) for i in cell}
+                self.spend(len(near) + 1)
+                for index in near:
+                    shape = backs[index]
+                    if (
+                        shape.paint_order < span.paint_order
+                        and (behind is None or shape.paint_order > behind.paint_order)
+                        and coverage(box, shape.bbox) >= COVERED
+                        and shape.paints((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+                    ):
+                        behind = shape
+            same = behind is not None and _alike(span.color, behind.fill_color)
+            if not same and min(span.color) < 0.92:
+                continue
+            look = pixels.look(_patch(letter)) if pixels else None
+            if (look is None and same) or (look is not None and look[0]):
+                letter.state, letter.share = _HIDDEN, 1.0
+                letter.behind = behind if same else None
+
+    # text painted again
+
+    def clear_reprints(self) -> None:
+        """Forget hidden letters that were painted again at the same place."""
+        spots: dict[tuple[str, int, int], list[_Letter]] = defaultdict(list)
+        cell = 4.0
+
+        def shown(letter: _Letter) -> bool:
+            x, y = letter.char.origin
+            reach = letter.size * 0.35
+            for cx in range(int((x - reach) // cell), int((x + reach) // cell) + 1):
+                for cy in range(int((y - reach) // cell), int((y + reach) // cell) + 1):
+                    for other in spots.get((letter.char.text, cx, cy), ()):
+                        self.spend()
+                        if (
+                            hypot(other.char.origin[0] - x, other.char.origin[1] - y)
+                            <= reach
+                        ):
+                            return True
+            return False
+
+        marked = {i for i, cover in enumerate(self.covers) if cover.shape is None}
+        hidden = [x for x in self.letters if x.state]
+        if not hidden:
+            return
+        for letter in self.letters:
+            if letter.seen:
+                x, y = letter.char.origin
+                spots[(letter.char.text, int(x // cell), int(y // cell))].append(letter)
+        for letter in hidden:
+            if not marked.intersection(letter.covers) and shown(letter):
+                letter.state = "again"
+
+
+def _distinct(shapes: list[ShapeObject]) -> list[ShapeObject]:
+    return list({s.fill_color: s for s in shapes}.values())
+
+
+def _alike(a: Color | None, b: Color | None) -> bool:
+    if a is None or b is None:
+        return False
+    return max(abs(x - y) for x, y in zip(a, b, strict=True)) <= _SAME_COLOR
+
+
+# ------------------------------------------------------------ pieces of a line
+
+
+@dataclass(slots=True)
+class _Piece:
+    """Hidden letters next to each other in one line."""
+
+    letters: list[_Letter]
+    kind: str
+    text: str = ""
+    repeated: bool = False
+
+    @property
+    def along(self) -> float:
+        return min(x.along for x in self.letters)
+
+    @property
+    def end(self) -> float:
+        return max(x.end for x in self.letters)
+
+
+def _pieces(letters: list[_Letter]) -> list[_Piece]:
+    lines: dict[int, list[_Letter]] = defaultdict(list)
+    for letter in letters:
+        if letter.state != "again":
+            lines[letter.char.line].append(letter)
+    pieces: list[_Piece] = []
+    for line in lines.values():
+        line.sort(key=lambda x: x.char.order)
+        # A letter painted twice for a bold look is one letter to a reader
+        line = [
+            x
+            for i, x in enumerate(line)
+            if not i or x.char.order != line[i - 1].char.order
+        ]
+        run: list[_Letter] = []
+        for x in line:
+            if run and (not x.state or _family(x) != _family(run[-1])):
+                pieces.extend(_trim(run))
+                run = []
+            if x.state:
+                run.append(x)
+        pieces.extend(_trim(run))
+    return pieces
+
+
+def _family(letter: _Letter) -> str:
+    """States that may stand next to each other in one piece."""
+    if letter.state == _PARTLY:
+        return _HIDDEN
+    return _PICTURE if letter.state == _FLAT_PICTURE else letter.state
+
+
+def _trim(run: list[_Letter]) -> list[_Piece]:
+    if not run:
+        return []
+    family = _family(run[0])
+    if family == _PICTURE:
+        return _picture_pieces(run)
+    if family != _HIDDEN:
+        return [_Piece(run, family)]
+    whole = [i for i, x in enumerate(run) if x.state == _HIDDEN]
+    if whole:
+        # A half covered letter at the edge belongs to the hidden word if most of
+        # it is gone. Otherwise it is a readable neighbour the box slipped onto
+        first, last = whole[0], whole[-1]
+        while (
+            first and run[first - 1].share >= 0.5 and not run[first].char.space_before
+        ):
+            first -= 1
+        while (
+            last + 1 < len(run)
+            and run[last + 1].share >= 0.5
+            and not run[last + 1].char.space_before
+        ):
+            last += 1
+        return [_Piece(run[first : last + 1], _HIDDEN)]
+    if len(run) == 1 and run[0].share < 0.6:
+        return []  # the side of a box slipped onto one readable letter
+    return [_Piece(run, _PARTLY)]
+
+
+def _picture_pieces(run: list[_Letter]) -> list[_Piece]:
+    """Split text under pictures into stretches where the picture is blank, which
+    hides the text, and the rest, where a picture of the same text may be showing.
+
+    Recognised text sits loosely on a scan, so one or two letters beside a mark in
+    the picture prove nothing.
+    """
+    pieces: list[_Piece] = []
+    start = 0
+    for index in range(1, len(run) + 1):
+        if index < len(run) and run[index].state == run[start].state:
+            continue
+        part, start = run[start:index], index
+        blank = part[0].state == _FLAT_PICTURE and (
+            len(part) >= 3 or len(part) == len(run)
+        )
+        ocr = part[0].span.render_mode == 3
+        if ocr and (not blank or len(part) < 3):
+            if part[0].state == _PICTURE:
+                pieces.append(_Piece(part, _PICTURE))
+            continue
+        kind = _HIDDEN if blank else _PICTURE
+        if pieces and pieces[-1].kind == kind == _PICTURE:
+            pieces[-1].letters.extend(part)
+        else:
+            pieces.append(_Piece(part, kind))
+    return pieces
+
+
+def _join_pieces(
+    pieces: list[_Piece], seen: Grid, letters: list[_Letter]
+) -> list[_Piece]:
+    """Join pieces of one line that the producer painted separately.
+
+    Browsers and word processors paint a name in several steps, and two boxes may
+    share one name. Neighbours on the same baseline with nothing readable between
+    them are one piece of text.
+    """
+
+    def row(piece: _Piece) -> tuple:
+        first = piece.letters[0]
+        dx, dy = first.span.direction
+        return piece.kind, round(dx, 1), round(dy, 1), first.base
+
+    ordered = sorted(pieces, key=lambda p: (row(p), p.along))
+    rows: list[list[_Piece]] = []
+    for piece in ordered:
+        if rows:
+            last = rows[-1][-1]
+            slack = 0.3 * min(piece.letters[0].size, last.letters[0].size)
+            if (
+                row(piece)[:3] == row(last)[:3]
+                and row(piece)[3] - row(last)[3] <= slack
+            ):
+                rows[-1].append(piece)
+                continue
+        rows.append([piece])
+    joined = []
+    for members in rows:
+        members.sort(key=lambda p: p.along)
+        current = members[0]
+        for piece in members[1:]:
+            size = min(piece.letters[0].size, current.letters[0].size)
+            gap = piece.along - current.end
+            if -0.3 * size <= gap <= size and not (
+                gap > 0.45 * size and _something_between(current, piece, seen, letters)
+            ):
+                current.letters.extend(piece.letters)
+            else:
+                joined.append(current)
+                current = piece
+        joined.append(current)
+    return joined
+
+
+def _without_copies(pieces: list[_Piece]) -> list[_Piece]:
+    """The same words hidden twice at the same spot are one secret."""
+    kept: dict[tuple, _Piece] = {}
+    for piece in pieces:
+        first = piece.letters[0]
+        step = first.size * 0.5
+        spot = round(piece.along / step), round(first.base / step)
+        kept.setdefault((piece.kind, piece.text, *spot), piece)
+    return list(kept.values())
+
+
+def _something_between(
+    a: _Piece, b: _Piece, seen: Grid, letters: list[_Letter]
+) -> bool:
+    left = max(a.letters, key=lambda x: x.end)
+    right = min(b.letters, key=lambda x: x.along)
+    gap = union([left.char.bbox, right.char.bbox])
+    for cell in seen.lists(gap):
+        for index in cell:
+            other = letters[index]
+            middle = (other.along + other.end) / 2
+            if (
+                left.end < middle < right.along
+                and abs(other.base - left.base) < 0.3 * left.size
+            ):
+                return True
+    return False
+
+
+# --------------------------------------------------------------- reading order
+
+
+def _strong(text: str) -> str:
+    """R for right to left letters, L for left to right ones and digits, M for a
+    mark that sits on another letter, empty for the rest."""
+    for char in text:
+        kind = unicodedata.bidirectional(char)
+        if kind in ("R", "AL"):
+            return "R"
+        if kind in ("L", "EN", "AN"):
+            return "L"
+        if kind == "NSM":
+            return "M"
+    return ""
+
+
+def _read(letters: list[_Letter]) -> str:
+    """The letters as a person would read them, spaces included."""
+    kinds = {id(x): _strong(x.char.text) for x in letters}
+    if "R" not in kinds.values():
+        ordered = letters
+        if len({x.char.line for x in letters}) > 1:
+            first: dict[int, float] = {}
+            for x in letters:
+                first[x.char.line] = min(first.get(x.char.line, inf), x.along)
+            ordered = sorted(letters, key=lambda x: (first[x.char.line], x.char.order))
+        return "".join(
+            (" " if i and _space(ordered[i - 1], x) else "") + x.char.text
+            for i, x in enumerate(ordered)
+        )
+    # Marks travel with the letter they sit on
+    bases = sorted(
+        (x for x in letters if kinds[id(x)] != "M"), key=lambda x: x.along + x.end
+    )
+    if not bases:
+        return "".join(x.char.text for x in letters)
+    text = {id(x): x.char.text for x in bases}
+    middles = [x.along + x.end for x in bases]
+    for mark in letters:
+        if kinds[id(mark)] == "M":
+            at = mark.along + mark.end
+            place = bisect_right(middles, at)
+            near = min(
+                (i for i in (place - 1, place) if 0 <= i < len(bases)),
+                key=lambda i: abs(middles[i] - at),
+            )
+            text[id(bases[near])] += mark.char.text
+    main = (
+        "R"
+        if sum(k == "R" for k in kinds.values()) * 2
+        >= sum(k in ("R", "L") for k in kinds.values())
+        else "L"
+    )
+    # Punctuation and spaces between two runs of the other direction go with them
+    direction = [kinds[id(x)] or "?" for x in bases]
+    known = [i for i, d in enumerate(direction) if d != "?"]
+    before = main
+    for i in range(len(direction)):
+        if direction[i] == "?":
+            place = bisect_right(known, i)
+            after = direction[known[place]] if place < len(known) else main
+            direction[i] = before if before == after else main
+        else:
+            before = direction[i]
+    parts: list[str] = []
+    index = 0
+    while index < len(bases):
+        stop = index
+        while stop < len(bases) and direction[stop] == direction[index]:
+            stop += 1
+        words = []
+        for i in range(index, stop):
+            gap = i > index and _gap(bases[i - 1], bases[i])
+            words.append((" " if gap else "", text[id(bases[i])]))
+        if direction[index] == "R":
+            part = "".join(
+                t + (words[len(words) - 1 - k][0])
+                for k, (_, t) in enumerate(reversed(words))
+            )
+        else:
+            part = "".join(s + t for s, t in words)
+        if index and _gap(bases[index - 1], bases[index]):
+            parts.append(" ")
+        parts.append(part)
+        index = stop
+    if main == "R":
+        parts.reverse()
+    return "".join(parts)
+
+
+def _gap(left: _Letter, right: _Letter) -> bool:
+    return right.along - left.end > 0.12 * min(left.size, right.size)
+
+
+def _space(left: _Letter, right: _Letter) -> bool:
+    if left.char.line == right.char.line and right.char.space_before:
+        return True
+    return left.char.line != right.char.line and (
+        right.char.space_before or _gap(left, right)
+    )
+
+
+# -------------------------------------------------------------- whole findings
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _is_part(char: str) -> bool:
+    """Could this character continue a word written with spaces between words?"""
+    return char.isalnum() and ord(char) < 0x2E80
+
+
+def _find_repeats(pieces: list[_Piece], page: _Page) -> None:
+    """Mark hidden text that can also be read somewhere else on the page."""
+    wanted = [
+        p
+        for p in pieces
+        if p.kind == _HIDDEN
+        and sum(c.isalnum() for c in p.text) >= _MIN_REPEAT
+        and not any(page.covers[i].shape is None for x in p.letters for i in x.covers)
+    ]
+    if not wanted:
+        return
+    lines: dict[int, list[_Letter]] = defaultdict(list)
+    for letter in page.letters:
+        if letter.seen:
+            lines[letter.char.line].append(letter)
+    for line in lines.values():
+        line.sort(key=lambda x: x.char.order)
+    readable = _squash(" ".join(_read(line) for line in lines.values()))
+    answers: dict[str, bool] = {}
+    for piece in wanted:
+        needle = _squash(piece.text)
+        if needle not in answers:
+            page.spend(1 + len(readable) // 200)
+            answers[needle] = _as_words(needle, readable, page)
+        piece.repeated = answers[needle]
+
+
+def _as_words(needle: str, text: str, page: _Page) -> bool:
+    at = text.find(needle)
+    while at >= 0:
+        page.spend()
+        end = at + len(needle)
+        starts = at == 0 or not (_is_part(text[at - 1]) and _is_part(needle[0]))
+        ends = end == len(text) or not (_is_part(text[end]) and _is_part(needle[-1]))
+        if starts and ends:
+            return True
+        at = text.find(needle, at + 1)
+    return False
+
+
+def _says_something(piece: _Piece) -> bool:
+    """Only punctuation is no secret, and dotted lines run under many boxes."""
+    return any(unicodedata.category(c)[0] in "LNS" or c == "\ufffd" for c in piece.text)
+
+
+def _group(pieces: list[_Piece]) -> list[list[_Piece]]:
+    """Pieces under the same main cover belong together, like a covered paragraph."""
+    parent = list(range(len(pieces)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: dict[tuple, int] = {}
+    for index, piece in enumerate(pieces):
+        keys = {("cover", x.covers[0]) for x in piece.letters if x.covers}
+        keys |= {
+            ("behind", id(x.behind)) for x in piece.letters if x.behind is not None
+        }
+        if piece.kind == _PICTURE:
+            keys = {("picture", 0)}
+        for key in keys:
+            full = (piece.kind, piece.repeated, *key)
+            if full in owner:
+                parent[root(index)] = root(owner[full])
+            else:
+                owner[full] = index
+    groups: dict[int, list[_Piece]] = defaultdict(list)
+    for index, piece in enumerate(pieces):
+        groups[root(index)].append(piece)
+    return list(groups.values())
 
 
 def _describe(shape: ShapeObject) -> str:
     fill = shape.fill_color
-    rgb = "unfilled" if fill is None else f"rgb({fill[0]:.2f}, {fill[1]:.2f}, {fill[2]:.2f})"
-    alpha = 1.0 if shape.alpha is None else shape.alpha
-    return f"fill {rgb}, opacity {alpha:.2f}"
-
-
-def _repainted_after(span: TextSpan, shape: ShapeObject, page: PageContent) -> bool:
-    """Is this span's text painted again on the same page *after* the covering shape?
-
-    Presentation software builds a slide by painting a state, covering it with an
-    opaque rectangle, and painting the next state on top. The buried copy really is
-    covered and really is extractable — but the identical text is right there on
-    the page, so nothing is hidden and calling it a leak is wrong.
-
-    Matching on exact text rather than geometry is deliberate: the rebuilt copy is
-    usually nudged to a different position, so a positional test would miss it.
-    """
-    wanted = span.text.strip()
-    return any(
-        other.paint_order > shape.paint_order and other.text.strip() == wanted
-        for other in page.spans
+    rgb = (
+        "unfilled"
+        if fill is None
+        else f"rgb({fill[0]:.2f}, {fill[1]:.2f}, {fill[2]:.2f})"
     )
+    alpha = 1.0 if shape.alpha is None else shape.alpha
+    blend = "" if shape.blend == "Normal" else f", blend mode {shape.blend}"
+    return f"fill {rgb}, opacity {alpha:.2f}{blend}"
 
 
-def _shape_findings(page: PageContent) -> tuple[list[Finding], set[int]]:
-    """Findings from filled vector shapes, plus the paint orders of spans accounted for."""
-    findings: list[Finding] = []
-    accounted: set[int] = set()
-
-    for shape in page.shapes:
-        if not is_redaction_candidate(shape):
-            continue
-
-        hidden: list[CoveredSpan] = []
-        ambiguous: list[CoveredSpan] = []
-        for span in page.spans:
-            covered = _covered_span(span, shape.bbox)
-            if covered is None:
-                continue
-            if span.paint_order < shape.paint_order:
-                if _repainted_after(span, shape, page):
-                    continue
-                hidden.append(covered)
-            elif span.paint_order == shape.paint_order:
-                ambiguous.append(covered)
-            # Painted after the shape so the shape is underneath
-
-        if hidden:
-            accounted.update(span.paint_order for span in hidden)
-            invisible = sum(1 for span in hidden if span.render_mode == 3)
+def _finding(group: list[_Piece], page: _Page) -> Finding:
+    first = group[0]
+    letters = [x for piece in group for x in piece.letters]
+    used = list(dict.fromkeys(i for x in letters for i in x.covers))
+    counted: dict[int, int] = defaultdict(int)
+    for x in letters:
+        for i in x.covers[:1]:
+            counted[i] += 1
+    shapes = [i for i in used if page.covers[i].shape is not None]
+    main = max(shapes, key=lambda i: counted[i], default=None)
+    shape = page.covers[main].shape if main is not None else first.letters[0].behind
+    covers = [page.covers[i].box for i in used]
+    if not covers and shape is not None:
+        covers = [shape.bbox]
+    marked = any(page.covers[i].shape is None for i in used)
+    low, high = min(x.share for x in letters), max(x.share for x in letters)
+    what = f"{len(letters)} character(s)"
+    by = f"an opaque shape ({_describe(shape)})" if shape is not None else "a picture"
+    verdict, code = Verdict.UNCERTAIN, _CODES.get(first.kind, "covered")
+    if first.kind == _HIDDEN and first.repeated:
+        code = "repeated"
+        reason = (
+            f"{what} painted before {by} are covered, but the same text can also be read "
+            f"elsewhere on this page, so it may not be a secret"
+        )
+    elif first.kind == _HIDDEN:
+        verdict = Verdict.FAKE_REDACTION
+        if marked and not shapes:
+            code = "redact_mark"
+            reason = (
+                f"{what} lie under a /Redact annotation that was never applied: the "
+                f"region is marked for removal and the text is still in the file"
+            )
+        elif not used and (shape is not None or not _under_picture(first, page)):
+            reason = (
+                f"{what} have the same colour as what lies behind them or are drawn "
+                f"invisibly, so they cannot be seen, and are still extractable"
+            )
+        else:
+            invisible = sum(x.span.render_mode == 3 for x in letters)
             note = (
                 f"; {invisible} of them use invisible render mode but remain extractable"
                 if invisible
                 else ""
             )
-            findings.append(
-                Finding(
-                    page_number=page.page_number,
-                    verdict=Verdict.FAKE_REDACTION,
-                    reason=(
-                        f"{len(hidden)} text span(s) painted before an opaque shape "
-                        f"({_describe(shape)}) that covers "
-                        f"{min(s.coverage for s in hidden):.0%}-"
-                        f"{max(s.coverage for s in hidden):.0%} of each, and whose text "
-                        f"is still extractable{note}"
-                    ),
-                    shape=shape,
-                    covered=tuple(hidden),
-                )
+            reason = (
+                f"{what} painted before {by} that covers {low:.0%}-{high:.0%} of each, "
+                f"and whose text is still extractable{note}"
             )
-        elif ambiguous:
-            accounted.update(span.paint_order for span in ambiguous)
-            findings.append(
-                Finding(
-                    page_number=page.page_number,
-                    verdict=Verdict.UNCERTAIN,
-                    reason=(
-                        f"{len(ambiguous)} text span(s) share a paint-order index with "
-                        f"the shape covering them ({_describe(shape)}), so which was "
-                        f"drawn first cannot be established"
-                    ),
-                    shape=shape,
-                    covered=tuple(ambiguous),
-                )
+    elif first.kind == _PARTLY:
+        reason = (
+            f"{what} are only partly covered ({low:.0%}-{high:.0%} of each) and may or "
+            f"may not be readable"
+        )
+    elif first.kind == _ORDER:
+        reason = (
+            f"{what} share a paint-order index with the shape covering them, so which "
+            f"was drawn first cannot be established"
+        )
+    elif first.kind == _BLEND:
+        reason = f"{what} lie under a shape whose blending could not be worked out"
+    else:
+        reason = (
+            f"{what} lie under a raster image; neither its paint order nor the rendered "
+            f"page proves whether the image hides this text"
+        )
+    return Finding(
+        page_number=page.page.page_number,
+        verdict=verdict,
+        reason=reason,
+        shape=shape,
+        covered=tuple(
+            CoveredSpan(
+                text=piece.text,
+                bbox=union(x.char.bbox for x in piece.letters),
+                coverage=min(x.share for x in piece.letters),
+                paint_order=piece.letters[0].span.paint_order,
+                render_mode=piece.letters[0].span.render_mode,
             )
+            for piece in group
+        ),
+        code=code,
+        covers=tuple(covers),
+    )
 
-    return findings, accounted
+
+def _under_picture(piece: _Piece, page: _Page) -> bool:
+    box = piece.letters[0].char.bbox
+    return any(intersect(box, image.bbox) for image in page.images)
 
 
-def _redaction_annot_findings(page: PageContent, accounted: set[int]) -> list[Finding]:
-    """Text under a `/Redact` annotation that was marked but never applied.
-
-    This needs no paint-order test, and that is not a shortcut: annotations are
-    painted after the entire content stream, so the annotation is above the text by
-    construction. Nor does it need the coverage/opacity filters that a drawn box
-    needs to distinguish a redaction from a table cell — a `/Redact` annotation is
-    the author saying "remove this region" in the file's own vocabulary. The text
-    still being extractable *is* the whole finding.
-
-    The repainted-text rule is deliberately not applied here either. That rule
-    exists to excuse presentation software rebuilding a slide over its own text;
-    nothing about an explicit removal mark is excused by the string appearing
-    elsewhere on the page.
-    """
+def _covered_text(content: PageContent) -> list[Finding]:
+    page = _Page(content)
+    gave_up = False
+    try:
+        page.classify()
+        for _ in range(3):
+            if not page.drop_disproved_covers():
+                break
+            page.classify()
+        page.check_see_through()
+        page.check_pictures()
+        page.check_same_color()
+        page.clear_reprints()
+    except _TooMuchWork:
+        gave_up = True
     findings = []
-    for box in page.redactions:
-        hidden = [
-            covered
-            for span in page.spans
-            if span.paint_order not in accounted
-            and (covered := _covered_span(span, box)) is not None
-        ]
-        if hidden:
-            accounted.update(span.paint_order for span in hidden)
-            findings.append(
-                Finding(
-                    page_number=page.page_number,
-                    verdict=Verdict.FAKE_REDACTION,
-                    reason=(
-                        f"{len(hidden)} text span(s) lie under a /Redact annotation "
-                        f"that was never applied — the region is marked for removal "
-                        f"and the text is still in the file"
-                    ),
-                    covered=tuple(hidden),
-                )
+    try:
+        if gave_up:
+            page.work = 0  # what was found so far is still worth reporting
+        seen = Grid()
+        for index, letter in enumerate(page.letters):
+            if letter.seen:
+                seen.add(index, letter.char.bbox)
+        pieces = _join_pieces(_pieces(page.letters), seen, page.letters)
+        for piece in pieces:
+            piece.text = _read(piece.letters)
+        pieces = _without_copies([p for p in pieces if _says_something(p)])
+        try:
+            _find_repeats(pieces, page)
+        except _TooMuchWork:
+            gave_up = True
+        pieces.sort(key=lambda p: min(x.char.order for x in p.letters))
+        findings = [_finding(group, page) for group in _group(pieces)]
+    finally:
+        if content.pixels is not None:
+            content.pixels.release()
+    if gave_up:
+        findings.append(
+            _page_note(
+                content, "limit", "page has too much overlapping content to check fully"
             )
+        )
     return findings
 
 
-def _image_findings(page: PageContent, accounted: set[int]) -> list[Finding]:
-    """Text under a raster image: position is known, paint order is not.
-
-    PyMuPDF gives no usable sequence number for images (docs/spike-notes.md), so we
-    cannot say whether the image is above or below the text. Reporting CLEAN here
-    would be a false assurance, so it is UNCERTAIN — but only when an image
-    *substantially* covers a span, otherwise every logo and figure in every real
-    document would trip it.
-    """
-    findings = []
-    for image in page.images:
-        hidden = [
-            covered
-            for span in page.spans
-            if span.paint_order not in accounted
-            and (covered := _covered_span(span, image.bbox)) is not None
-        ]
-        if hidden:
-            accounted.update(span.paint_order for span in hidden)
-            findings.append(
-                Finding(
-                    page_number=page.page_number,
-                    verdict=Verdict.UNCERTAIN,
-                    reason=(
-                        f"{len(hidden)} text span(s) lie under a raster image; PDF "
-                        f"images carry no recoverable paint order, so whether the "
-                        f"image hides this text cannot be determined — check by hand"
-                    ),
-                    covered=tuple(hidden),
-                )
-            )
-    return findings
+def _page_note(page: PageContent, code: str, reason: str) -> Finding:
+    return Finding(page.page_number, Verdict.UNCERTAIN, reason, code=code)
 
 
 def detect_page(page: PageContent) -> list[Finding]:
-    """Classify one page. Always returns at least one finding."""
-    unreliable = (
-        Finding(
-            page_number=page.page_number,
-            verdict=Verdict.UNCERTAIN,
-            reason=f"page could not be fully analysed: {page.error}",
-        )
-        if page.error
-        else None
-    )
-    if unreliable is not None and not page.spans and not page.shapes:
-        return [unreliable]
-
-    if not page.spans:
-        # No text layer and no OCR by design
-        if page.images:
-            return [
-                Finding(
-                    page_number=page.page_number,
-                    verdict=Verdict.UNCERTAIN,
-                    reason=(
-                        "no extractable text on this page, but it contains images — "
-                        "likely a scan, which this tool cannot audit"
-                    ),
-                )
-            ]
-        return [
-            Finding(
-                page_number=page.page_number,
-                verdict=Verdict.CLEAN,
-                reason="page contains no extractable text, so nothing can be hidden in it",
+    """Classify one page. Always returns at least one finding, leaks first."""
+    findings = _covered_text(page) if page.spans else []
+    findings.sort(key=lambda f: f.verdict is not Verdict.FAKE_REDACTION)
+    if page.error:
+        # Reported alongside real findings, never instead of them
+        findings.append(
+            _page_note(
+                page, "unreadable", f"page could not be fully analysed: {page.error}"
             )
-        ]
-
-    findings, accounted = _shape_findings(page)
-    findings.extend(_redaction_annot_findings(page, accounted))
-    findings.extend(_image_findings(page, accounted))
-    if unreliable is not None:
-        # Reported alongside real findings never instead of them
-        findings.append(unreliable)
+        )
+    elif not page.spans and page.images:
+        # No text layer, and no OCR by design
+        findings.append(
+            _page_note(
+                page,
+                "no_text",
+                "no extractable text on this page, but it contains images — likely a "
+                "scan, which this tool cannot audit",
+            )
+        )
     if findings:
         return findings
-
-    return [
-        Finding(
-            page_number=page.page_number,
-            verdict=Verdict.CLEAN,
-            reason=(
-                "no opaque shape is painted over extractable text on this page"
-                if page.shapes
-                else "no redaction-shaped objects on this page"
-            ),
-        )
-    ]
+    if not page.spans:
+        reason = "page contains no extractable text, so nothing can be hidden in it"
+    elif page.shapes:
+        reason = "no opaque shape is painted over extractable text on this page"
+    else:
+        reason = "no redaction-shaped objects on this page"
+    return [Finding(page.page_number, Verdict.CLEAN, reason)]
 
 
 def detect_document(pages: list[PageContent]) -> list[Finding]:
@@ -318,11 +1183,10 @@ def detect_document(pages: list[PageContent]) -> list[Finding]:
 
 
 __all__ = [
-    "CANDIDATE_MIN_AREA",
-    "COVERAGE_THRESHOLD",
-    "OPACITY_THRESHOLD",
+    "COVERED",
+    "TOUCHED",
     "coverage",
     "detect_document",
     "detect_page",
-    "is_redaction_candidate",
+    "hides",
 ]

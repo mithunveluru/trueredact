@@ -12,12 +12,43 @@ one of these boxes onto a *rendered* page does need the rotation applied. See
 docs/spike-notes.md and `core/report_html.py`.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+from typing import Protocol
 
-BBox = tuple[float, float, float, float]
-"""x0, y0, x1, y1 — normalized so x0 <= x1 and y0 <= y1, in unrotated,
-CropBox-relative page space."""
+from .geometry import BBox, Point, Region
+
+Color = tuple[float, float, float]
+"""RGB in 0..1."""
+# BBox is x0, y0, x1, y1 normalized so x0 <= x1 and y0 <= y1, in unrotated,
+# CropBox-relative page space.
+
+
+class Pixels(Protocol):
+    """What the detector may ask about the rendered page. See core/pixels.py."""
+
+    def look(self, box: BBox) -> tuple[bool, int, int] | None: ...
+
+    def shows_through(self, box: BBox) -> bool | None: ...
+
+    def release(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Char:
+    """One painted letter. `text` can be longer than one character: a ligature glyph
+    stands for all the letters a reader sees in it. Spaces are not kept as letters."""
+
+    text: str
+    bbox: BBox
+    """The inked part, not the tall font box, which reaches into the next line."""
+    origin: Point
+    space_before: bool = False
+    order: int = 0
+    """Position in reading order on the page."""
+    line: int = 0
+    corners: tuple[Point, Point, Point, Point] | None = None
+    """Set only for tilted text, where the box would include empty corners."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,29 +63,49 @@ class TextSpan:
     a leak when it sits under a redaction shape — kept, not filtered.
     """
     opacity: float
+    chars: tuple[Char, ...] = ()
+    """Empty only in hand-built objects; the detector then spreads `text` evenly."""
+    size: float = 0.0
+    direction: Point = (1.0, 0.0)
+    color: Color | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ShapeObject:
+    """Something painted that can hide text: a filled path or a thick stroke."""
+
     bbox: BBox
-    fill_color: tuple[float, float, float] | None
-    """RGB in 0..1, or None for a stroke-only path (an outline, never a cover)."""
+    """The painted area after clipping."""
+    fill_color: Color | None
+    """RGB in 0..1, or None for an outline too thin to hide anything."""
     alpha: float | None
-    """Fill opacity in 0..1. None — not 1.0 — when the path has no fill at all."""
+    """Opacity in 0..1. None means not stated, which PDF reads as fully opaque."""
     paint_order: int
+    region: Region | None = None
+    """The exact inside, or None when it is simply the whole of `bbox`."""
+    clips: tuple[Region, ...] = ()
+    blend: str = "Normal"
+
+    def paints(self, x: float, y: float) -> bool:
+        box = self.bbox
+        return (
+            box[0] <= x <= box[2]
+            and box[1] <= y <= box[3]
+            and (self.region is None or self.region.contains(x, y))
+            and all(clip.contains(x, y) for clip in self.clips)
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class ImageBox:
-    """A raster image placed on the page.
-
-    Carries no paint order on purpose: PyMuPDF's `get_image_info()['number']` is an
-    index, not a sequence number, and collides with real `seqno` values on most
-    real-world pages (docs/spike-notes.md). So we know *where* an image is but not
-    whether it sits above or below a given text span.
-    """
+    """A raster image or gradient placed on the page."""
 
     bbox: BBox
+    paint_order: int | None = None
+    """Position in the page's list of paint operations, the same count text and
+    shapes use. None when it could not be matched up."""
+    gradient: bool = False
+    """Gradients report no usable box, so theirs is the whole page."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +126,9 @@ class PageContent:
     Bare boxes, with no paint order and no fill: annotations paint after the whole
     content stream, so one is above the page's text by definition, and a `/Redact`
     annotation paints nothing at all. Its mere presence is the evidence."""
+    painted: tuple[BBox, ...] = ()
+    """The box of every paint operation, indexed by paint order."""
+    pixels: Pixels | None = field(default=None, compare=False, repr=False)
     error: str | None = None
     """Set when extraction failed. Keeps "we could not read this page" distinct
     from "this page was empty" — the former must never be reported as clean."""
@@ -91,19 +145,19 @@ class Verdict(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class CoveredSpan:
-    """A text span found hidden beneath something, with the arithmetic that proves it."""
+    """A piece of one line found hidden, with the arithmetic that proves it."""
 
     text: str
     bbox: BBox
     coverage: float
-    """Fraction of this span's own bbox that lies inside the covering region, 0..1."""
+    """Smallest covered fraction among its letters, 0..1."""
     paint_order: int
     render_mode: int
 
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """One verdict about one page, carrying the evidence behind it.
+    """One verdict about one spot on one page, carrying the evidence behind it.
 
     There is deliberately no `confidence` score. Every number here is a measured
     structural fact a reader can re-derive from the file by hand; a weighted
@@ -115,18 +169,18 @@ class Finding:
     verdict: Verdict
     reason: str
     shape: ShapeObject | None = None
-    """The covering shape, when one is implicated — its bbox is the flagged region,
-    and its fill and opacity are part of the evidence."""
+    """The main covering shape, when one is implicated."""
     covered: tuple[CoveredSpan, ...] = ()
+    code: str = ""
+    """The kind of finding, for interfaces that bring their own words: covered,
+    redact_mark, partly_covered, repeated, image_over, order_unknown,
+    blend_unknown, no_text, unreadable or limit. Empty for a clean page."""
+    covers: tuple[BBox, ...] = ()
+    """Every box that takes part in hiding the text, marks included."""
 
     @property
     def recovered_text(self) -> str | None:
-        """The hidden text, joined in the order the producer painted it.
-
-        Paint order is used rather than a geometric top-to-bottom sort on purpose:
-        it is the order the document's own producer wrote the text in, and it needs
-        no line-grouping tolerance constant that we could not justify.
-        """
+        """The hidden text in reading order, one piece per line."""
         if not self.covered:
             return None
         return " ".join(span.text for span in self.covered)

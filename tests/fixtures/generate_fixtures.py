@@ -116,16 +116,28 @@ def clipped_cover() -> bytes:
 
 
 def slide_build() -> bytes:
-    """A presentation build: text, an opaque white wipe, then the same text again.
-
-    The first copy really is covered, but the content is plainly visible on the
-    page, so this must not be reported as a leak.
-    """
+    """A presentation build: text, an opaque white wipe, then the same text again
+    somewhere else. The first copy is covered, but the words are plainly visible, so
+    the answer is that nobody can tell whether they were meant to be secret."""
     doc = pymupdf.open()
     page = _new_page(doc)
     page.insert_text(TEXT_ORIGIN, SECRET, fontsize=FONT_SIZE)
-    page.draw_rect(pymupdf.Rect(0.0, 0.0, PAGE_W, PAGE_H), color=None, fill=(1.0, 1.0, 1.0))
+    page.draw_rect(
+        pymupdf.Rect(0.0, 0.0, PAGE_W, PAGE_H), color=None, fill=(1.0, 1.0, 1.0)
+    )
     page.insert_text((60.0, 120.0), SECRET, fontsize=FONT_SIZE)
+    return _finish(doc)
+
+
+def slide_build_in_place() -> bytes:
+    """The same build with the second copy painted exactly where the first was."""
+    doc = pymupdf.open()
+    page = _new_page(doc)
+    page.insert_text(TEXT_ORIGIN, SECRET, fontsize=FONT_SIZE)
+    page.draw_rect(
+        pymupdf.Rect(0.0, 0.0, PAGE_W, PAGE_H), color=None, fill=(1.0, 1.0, 1.0)
+    )
+    page.insert_text(TEXT_ORIGIN, SECRET, fontsize=FONT_SIZE)
     return _finish(doc)
 
 
@@ -179,7 +191,9 @@ def filled_table() -> bytes:
             fill=(0.85, 0.9, 0.95) if row % 2 else (0.7, 0.78, 0.88),
         )
     for row in range(4):
-        page.insert_text((50.0, 60.0 + row * 30.0), f"Row {row} {SECRET}", fontsize=FONT_SIZE)
+        page.insert_text(
+            (50.0, 60.0 + row * 30.0), f"Row {row} {SECRET}", fontsize=FONT_SIZE
+        )
     return _finish(doc)
 
 
@@ -216,10 +230,11 @@ def cropped_page() -> bytes:
 
 
 def tilted_cover() -> bytes:
-    """A cover rotated 30 degrees by a `cm` matrix, fully over the text.
+    """A cover rotated 30 degrees by a `cm` matrix, over the first word only.
 
-    Documents a KNOWN LIMITATION: MuPDF reports a transformed rectangle as four
-    line segments rather than an `re`, so it is not a detectable solid rectangle.
+    MuPDF reports a transformed rectangle as four line segments rather than an
+    `re`. Its bounding box takes in the whole text, but it paints over `SECRET`
+    and leaves `DATA-42` readable.
     """
     doc = pymupdf.open()
     page = _new_page(doc)
@@ -275,7 +290,22 @@ def image_cover() -> bytes:
     page.insert_text(TEXT_ORIGIN, SECRET, fontsize=FONT_SIZE)
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 10, 10))
     pix.clear_with(0)
-    page.insert_image(pymupdf.Rect(*COVER), pixmap=pix)
+    page.insert_image(pymupdf.Rect(*COVER), pixmap=pix, keep_proportion=False)
+    return _finish(doc)
+
+
+def photo_over_text() -> bytes:
+    """A busy picture painted over text. What shows could be anything, including a
+    picture of the same words, so nobody can say that the text is hidden."""
+    doc = pymupdf.open()
+    page = _new_page(doc)
+    page.insert_text(TEXT_ORIGIN, SECRET, fontsize=FONT_SIZE)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 16))
+    for x in range(120):
+        for y in range(16):
+            grey = (x * 73 + y * 151) % 256
+            pix.set_pixel(x, y, (grey, grey, grey))
+    page.insert_image(pymupdf.Rect(*COVER), pixmap=pix, keep_proportion=False)
     return _finish(doc)
 
 
@@ -359,6 +389,7 @@ ALL = {
     "framed_text": framed_text,
     "clipped_cover": clipped_cover,
     "slide_build": slide_build,
+    "slide_build_in_place": slide_build_in_place,
     "overlapping_covers": overlapping_covers,
     "semi_transparent_cover": semi_transparent_cover,
     "barely_transparent_cover": barely_transparent_cover,
@@ -369,6 +400,7 @@ ALL = {
     "corrupt_middle_page": corrupt_middle_page,
     "nested_xobject": nested_xobject,
     "image_cover": image_cover,
+    "photo_over_text": photo_over_text,
     "redact_annotation": redact_annotation,
     "redact_annotation_applied": redact_annotation_applied,
     "square_annotation_cover": square_annotation_cover,

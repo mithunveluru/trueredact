@@ -160,7 +160,7 @@ def test_clean_file_is_reported_clean(server):
 def test_unauditable_file_is_not_called_clean(server):
     """The whole point of the third state survives the translation to plain English."""
     _, url = server
-    data = scan_via_http(url, fx.image_cover())
+    data = scan_via_http(url, fx.photo_over_text())
     assert data["status"] == "unknown"
     assert "could not" in data["headline"].lower()
 
@@ -207,7 +207,7 @@ def test_the_page_itself_is_served(server):
         (fx.clean, "clean"),
         (fx.properly_redacted, "clean"),
         (fx.redact_annotation_applied, "clean"),
-        (fx.image_cover, "unknown"),
+        (fx.photo_over_text, "unknown"),
     ],
 )
 def test_plain_summary_matches_the_underlying_verdict(builder, status):

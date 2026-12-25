@@ -88,16 +88,15 @@ def test_frame_path_is_not_extracted_as_a_solid_cover():
     page = content(fx.framed_text())
     (span,) = page.spans
     assert span.text == fx.SECRET
-    assert not any(
-        shape.bbox[0] <= span.bbox[0] and span.bbox[2] <= shape.bbox[2]
-        for shape in page.shapes
-    ), "the frame must not be reported as a rectangle covering the text"
+    (frame,) = page.shapes
+    x0, y0, x1, y1 = span.bbox
+    assert not frame.paints((x0 + x1) / 2, (y0 + y1) / 2), "the hole is not painted"
+    assert frame.paints(15.0, 150.0), "the ring is"
 
 
-def test_dense_vector_path_is_dropped_without_costing_the_real_cover():
-    """A path of thousands of rectangles is artwork, and pairwise-checking it is
-    quadratic on a file small enough to pass every cap. Dropping it must not lose
-    the genuine cover drawn as its own path on the same page."""
+def test_a_path_of_thousands_of_rectangles_is_read_quickly_and_in_full():
+    """A small file can hold a path of thousands of rectangles. None may be skipped,
+    because one of them could be a cover, and reading them must stay cheap."""
     data = fx.dense_vector_art()
     assert len(data) < 200_000, "the cheap attack is a small file, so keep it small"
 
@@ -105,9 +104,10 @@ def test_dense_vector_path_is_dropped_without_costing_the_real_cover():
     page = content(data)
     elapsed = time.monotonic() - started
 
-    assert elapsed < 5.0, f"extraction took {elapsed:.1f}s; the per-path cap is not holding"
-    assert len(page.shapes) == 1, "only the real cover survives"
+    assert elapsed < 5.0, f"extraction took {elapsed:.1f}s"
+    assert len(page.shapes) == 4001
     (span,) = (s for s in page.spans if s.text == fx.SECRET)
+    assert page.shapes[0].bbox == fx.COVER
     assert page.shapes[0].paint_order > span.paint_order
 
 
@@ -121,16 +121,16 @@ def test_clipped_fill_is_reduced_to_the_region_it_actually_paints():
         )
 
 
-def test_image_cover_is_extracted_but_carries_no_paint_order():
+def test_image_cover_is_extracted_with_its_paint_order():
     page = content(fx.image_cover())
 
     assert page.shapes == ()  # an image is not a drawing
     (image,) = page.images
     assert image.bbox == fx.COVER
-    assert not hasattr(image, "paint_order")
 
     (span,) = page.spans
     assert span.text == fx.SECRET
+    assert image.paint_order > span.paint_order
 
 
 def test_blank_page_extracts_empty_without_error():

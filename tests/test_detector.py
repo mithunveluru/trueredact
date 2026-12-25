@@ -4,15 +4,17 @@ That separation is the point of the design — if these pass and an integration 
 fails, the bug is in extraction, not in the algorithm.
 """
 
+from dataclasses import replace
+
 import pytest
 
 from trueredact.core.detector import (
-    CANDIDATE_MIN_AREA,
-    COVERAGE_THRESHOLD,
-    OPACITY_THRESHOLD,
+    COVERED,
+    DARK_OPAQUE,
+    TOUCHED,
     coverage,
     detect_page,
-    is_redaction_candidate,
+    hides,
 )
 from trueredact.core.models import (
     ImageBox,
@@ -27,7 +29,9 @@ BOX = (0.0, 0.0, 200.0, 20.0)
 
 
 def span(bbox=(10.0, 5.0, 60.0, 15.0), order=0, text="SECRET", render_mode=0):
-    return TextSpan(bbox=bbox, text=text, paint_order=order, render_mode=render_mode, opacity=1.0)
+    return TextSpan(
+        bbox=bbox, text=text, paint_order=order, render_mode=render_mode, opacity=1.0
+    )
 
 
 def shape(bbox=BOX, order=1, fill=(0.0, 0.0, 0.0), alpha=1.0):
@@ -83,33 +87,51 @@ def test_zero_area_span_is_never_flagged():
 # ------------------------------------------------------------------- candidates
 
 
-def test_unfilled_outline_is_not_a_candidate():
-    assert not is_redaction_candidate(shape(fill=None, alpha=None))
-
-
-def test_shape_below_minimum_area_is_not_a_candidate():
-    # 20x9 = 180 pt², just under the floor.
-    assert not is_redaction_candidate(shape(bbox=(0.0, 0.0, 20.0, 9.0)))
-
-
-def test_minimum_area_boundary_is_inclusive():
-    side = CANDIDATE_MIN_AREA**0.5
-    assert is_redaction_candidate(shape(bbox=(0.0, 0.0, side, side)))
+def test_unfilled_outline_hides_nothing():
+    assert not hides(shape(fill=None, alpha=None))
 
 
 def test_opacity_boundary_is_inclusive():
-    assert is_redaction_candidate(shape(alpha=OPACITY_THRESHOLD))
-    assert not is_redaction_candidate(shape(alpha=OPACITY_THRESHOLD - 0.01))
+    assert hides(shape(alpha=DARK_OPAQUE))
+    assert not hides(shape(alpha=DARK_OPAQUE - 0.01))
 
 
 def test_missing_alpha_is_treated_as_opaque():
     """PDF's default constant alpha is 1.0, so None must not read as transparent."""
-    assert is_redaction_candidate(shape(alpha=None))
+    assert hides(shape(alpha=None))
 
 
-def test_non_black_fill_is_still_a_candidate():
-    """Colour is evidence, not a filter — a dark blue box hides just as much."""
-    assert is_redaction_candidate(shape(fill=(0.1, 0.2, 0.6)))
+@pytest.mark.parametrize("fill", [(0.1, 0.2, 0.6), (1.0, 1.0, 1.0), (1.0, 1.0, 0.0)])
+def test_an_opaque_fill_of_any_colour_hides(fill):
+    """Colour is evidence, not a filter: a dark blue box hides as much as a black one."""
+    assert hides(shape(fill=fill))
+
+
+def test_a_light_fill_that_lets_text_through_is_a_highlighter():
+    assert not hides(shape(fill=(1.0, 1.0, 0.0), alpha=0.6))
+    assert hides(shape(fill=(0.0, 0.0, 0.0), alpha=0.6))
+
+
+@pytest.mark.parametrize(
+    "blend, fill, expected",
+    [
+        ("Multiply", (1.0, 1.0, 0.0), False),
+        ("Multiply", (0.0, 0.0, 0.0), True),
+        ("Darken", (0.0, 0.0, 0.0), True),
+        ("Screen", (0.0, 0.0, 0.0), False),
+        ("Screen", (1.0, 1.0, 1.0), True),
+        ("Difference", (1.0, 1.0, 1.0), False),
+        ("Overlay", (0.0, 0.0, 0.0), False),
+        ("SomethingNew", (0.0, 0.0, 0.0), None),
+    ],
+)
+def test_blending_decides_whether_text_stays_visible(blend, fill, expected):
+    assert hides(replace(shape(fill=fill), blend=blend)) is expected
+
+
+def test_an_unknown_blend_is_uncertain():
+    (finding,) = detect_page(page([span()], [replace(shape(), blend="SomethingNew")]))
+    assert (finding.verdict, finding.code) == (Verdict.UNCERTAIN, "blend_unknown")
 
 
 # ------------------------------------------------------------------- the verdict
@@ -126,7 +148,9 @@ def test_text_painted_before_an_opaque_box_is_a_fake_redaction():
 
 def test_text_painted_after_the_box_is_clean():
     """A highlight or a table cell: the shape is underneath, hiding nothing."""
-    assert verdicts(page(spans=[span(order=5)], shapes=[shape(order=1)])) == [Verdict.CLEAN]
+    assert verdicts(page(spans=[span(order=5)], shapes=[shape(order=1)])) == [
+        Verdict.CLEAN
+    ]
 
 
 def test_identical_paint_order_is_uncertain_never_an_accusation():
@@ -135,23 +159,28 @@ def test_identical_paint_order_is_uncertain_never_an_accusation():
     assert "cannot be established" in finding.reason
 
 
-def test_partial_coverage_below_threshold_is_clean():
-    # Span 100 wide, only 50 of it inside the 200x20 box -> 0.5 coverage.
-    assert verdicts(page(spans=[span(bbox=(150.0, 5.0, 250.0, 15.0))], shapes=[shape()])) == [
-        Verdict.CLEAN
-    ]
+def test_only_the_letters_under_the_box_are_reported():
+    """Ten letters, 10 pt each, and the box ends after the fifth."""
+    content = page(
+        spans=[span(bbox=(150.0, 5.0, 250.0, 15.0), text="JohnXSmith")],
+        shapes=[shape()],
+    )
+    (finding,) = detect_page(content)
+    assert finding.verdict is Verdict.FAKE_REDACTION
+    assert finding.recovered_text == "JohnX"
 
 
-def test_coverage_threshold_boundary_is_inclusive():
-    """A span exactly at the threshold must flag; one hair under must not."""
-    # 100pt-wide span; x from 100-w to 200 lands exactly COVERAGE_THRESHOLD inside.
-    width = 100.0
-    inside = width * COVERAGE_THRESHOLD
-    at = span(bbox=(200.0 - inside, 5.0, 200.0 - inside + width, 15.0))
-    assert verdicts(page(spans=[at], shapes=[shape()])) == [Verdict.FAKE_REDACTION]
+def test_how_much_of_a_letter_must_be_hidden():
+    """Cover the same line from the top to three depths."""
 
-    below = span(bbox=(200.0 - inside + 1.0, 5.0, 200.0 - inside + 1.0 + width, 15.0))
-    assert verdicts(page(spans=[below], shapes=[shape()])) == [Verdict.CLEAN]
+    def verdict(share):
+        box = (0.0, 0.0, 200.0, 5.0 + 10.0 * share)
+        return verdicts(page(spans=[span()], shapes=[shape(bbox=box)]))
+
+    assert verdict(COVERED + 0.01) == [Verdict.FAKE_REDACTION]
+    assert verdict(COVERED - 0.01) == [Verdict.UNCERTAIN]
+    assert verdict(TOUCHED + 0.01) == [Verdict.UNCERTAIN]
+    assert verdict(TOUCHED - 0.01) == [Verdict.CLEAN]
 
 
 def test_transparent_shape_does_not_flag():
@@ -159,7 +188,9 @@ def test_transparent_shape_does_not_flag():
 
 
 def test_semi_transparent_shape_above_threshold_still_flags():
-    assert verdicts(page(spans=[span()], shapes=[shape(alpha=0.6)])) == [Verdict.FAKE_REDACTION]
+    assert verdicts(page(spans=[span()], shapes=[shape(alpha=0.6)])) == [
+        Verdict.FAKE_REDACTION
+    ]
 
 
 def test_invisible_render_mode_text_is_still_a_leak():
@@ -180,7 +211,7 @@ def test_multiple_spans_under_one_shape_produce_one_finding():
     (finding,) = detect_page(content)
     assert finding.verdict is Verdict.FAKE_REDACTION
     assert finding.recovered_text == "John Smith"
-    assert len(finding.covered) == 2
+    assert [c.text for c in finding.covered] == ["John Smith"]
 
 
 def test_two_shapes_over_two_spans_produce_two_findings():
@@ -199,35 +230,58 @@ def test_two_shapes_over_two_spans_produce_two_findings():
     assert [f.recovered_text for f in findings] == ["one", "two"]
 
 
-def test_nested_shapes_both_covering_the_same_span_both_report():
-    """Overlapping covers are each genuine evidence; neither is suppressed."""
+def test_two_boxes_over_the_same_text_are_one_finding():
+    """Covers combine: one hidden word is one thing for a person to fix."""
     content = page(
         spans=[span(order=0)],
-        shapes=[shape(bbox=(0.0, 0.0, 200.0, 20.0), order=1), shape(bbox=BOX, order=2)],
+        shapes=[
+            shape(bbox=(-5.0, -5.0, 205.0, 25.0), order=1),
+            shape(bbox=BOX, order=2),
+        ],
     )
-    findings = detect_page(content)
-    assert [f.verdict for f in findings] == [Verdict.FAKE_REDACTION] * 2
+    (finding,) = detect_page(content)
+    assert finding.verdict is Verdict.FAKE_REDACTION
+    assert finding.recovered_text == "SECRET"
+
+
+def test_two_boxes_that_share_one_name_are_one_finding():
+    content = page(
+        spans=[span(bbox=(10.0, 5.0, 110.0, 15.0), text="John Smith")],
+        shapes=[
+            shape(bbox=(0.0, 0.0, 55.0, 20.0), order=1),
+            shape(bbox=(55.0, 0.0, 200.0, 20.0), order=2),
+        ],
+    )
+    (finding,) = detect_page(content)
+    assert finding.recovered_text == "John Smith"
+    assert len(finding.covers) == 2
 
 
 def test_unfilled_shape_over_text_is_clean():
-    assert verdicts(page(spans=[span()], shapes=[shape(fill=None, alpha=None)])) == [Verdict.CLEAN]
+    assert verdicts(page(spans=[span()], shapes=[shape(fill=None, alpha=None)])) == [
+        Verdict.CLEAN
+    ]
 
 
-def test_tiny_shape_over_text_is_clean():
-    content = page(spans=[span(bbox=(1.0, 1.0, 5.0, 5.0))], shapes=[shape(bbox=(0.0, 0.0, 6.0, 6.0))])
+def test_a_small_box_over_small_text_is_still_a_leak():
+    content = page(
+        spans=[span(bbox=(1.0, 1.0, 5.0, 5.0))],
+        shapes=[shape(bbox=(0.0, 0.0, 6.0, 6.0))],
+    )
+    assert verdicts(content) == [Verdict.FAKE_REDACTION]
+
+
+def test_covered_punctuation_alone_is_not_reported():
+    content = page(spans=[span(text="......")], shapes=[shape()])
     assert verdicts(content) == [Verdict.CLEAN]
 
 
 # ------------------------------------------------- slide builds (repainted text)
 
 
-def test_text_repainted_after_the_cover_is_not_a_leak():
-    """Presentation builds: paint a state, white it out, paint the next state.
-
-    The buried copy is genuinely covered, but the same text is visible on the page,
-    so nothing is hidden. This was the largest remaining false-positive class in
-    the real-document survey.
-    """
+def test_text_readable_elsewhere_makes_a_cover_uncertain():
+    """Slides do this harmlessly. So does a box over a name that the footer repeats,
+    which a reader would want to know about, so it is never silently clean."""
     content = page(
         spans=[
             span(order=0, text="Creating Classes"),
@@ -235,6 +289,12 @@ def test_text_repainted_after_the_cover_is_not_a_leak():
         ],
         shapes=[shape(order=5, fill=(1.0, 1.0, 1.0))],
     )
+    (finding,) = detect_page(content)
+    assert (finding.verdict, finding.code) == (Verdict.UNCERTAIN, "repeated")
+
+
+def test_text_painted_again_at_the_same_place_is_not_hidden():
+    content = page(spans=[span(order=0), span(order=9)], shapes=[shape(order=5)])
     assert verdicts(content) == [Verdict.CLEAN]
 
 
@@ -269,7 +329,7 @@ def test_repaint_matching_ignores_surrounding_whitespace():
         ],
         shapes=[shape(order=5)],
     )
-    assert verdicts(content) == [Verdict.CLEAN]
+    assert verdicts(content) == [Verdict.UNCERTAIN]
 
 
 # ----------------------------------------------------------- pages we cannot judge
@@ -306,7 +366,9 @@ def test_image_near_but_not_over_text_does_not_trip():
 
 
 def test_span_already_proven_leaked_is_not_also_reported_uncertain():
-    content = page(spans=[span(order=0)], shapes=[shape(order=1)], images=[ImageBox(bbox=BOX)])
+    content = page(
+        spans=[span(order=0)], shapes=[shape(order=1)], images=[ImageBox(bbox=BOX)]
+    )
     assert verdicts(content) == [Verdict.FAKE_REDACTION]
 
 
@@ -325,11 +387,16 @@ def test_redaction_mark_not_over_any_text_is_clean():
     assert verdicts(content) == [Verdict.CLEAN]
 
 
-def test_redaction_mark_below_the_coverage_threshold_is_not_flagged():
-    """Same geometry rule as a drawn cover: a box grazing a span does not hide it.
-    The span runs to x=260 but BOX stops at x=200, so 76% of it is covered."""
-    content = page(spans=[span(bbox=(10.0, 5.0, 260.0, 15.0))], redactions=[BOX])
-    assert verdicts(content) == [Verdict.CLEAN]
+def test_redaction_mark_over_part_of_a_line_is_a_leak():
+    """The line runs to x=260 but the mark stops at x=200. What it covers was meant
+    to go and is still there."""
+    content = page(
+        spans=[span(bbox=(10.0, 5.0, 260.0, 15.0), text="John Smith was here okay")],
+        redactions=[BOX],
+    )
+    (finding,) = detect_page(content)
+    assert (finding.verdict, finding.code) == (Verdict.FAKE_REDACTION, "redact_mark")
+    assert finding.recovered_text == "John Smith was her"
 
 
 def test_redaction_mark_is_not_excused_by_the_text_appearing_again():
@@ -351,7 +418,10 @@ def test_span_already_flagged_by_a_shape_is_not_reported_again_by_a_mark():
 
 def test_detection_is_deterministic():
     content = page(
-        spans=[span(order=0, text="a"), span(bbox=(10.0, 105.0, 60.0, 115.0), order=1, text="b")],
+        spans=[
+            span(order=0, text="a"),
+            span(bbox=(10.0, 105.0, 60.0, 115.0), order=1, text="b"),
+        ],
         shapes=[shape(order=2), shape(bbox=(0.0, 100.0, 200.0, 120.0), order=3)],
     )
     first = detect_page(content)
@@ -369,13 +439,19 @@ def test_overlapping_images_report_one_uncertainty_per_span():
     """Real documents layer images routinely. Reporting the same span once per
     image inflates every count without adding evidence."""
     span = TextSpan(
-        bbox=(10.0, 10.0, 50.0, 20.0), text="SECRET", paint_order=0,
-        render_mode=0, opacity=1.0,
+        bbox=(10.0, 10.0, 50.0, 20.0),
+        text="SECRET",
+        paint_order=0,
+        render_mode=0,
+        opacity=1.0,
     )
     page = PageContent(
         page_number=1,
         spans=(span,),
-        images=(ImageBox(bbox=(0.0, 0.0, 100.0, 100.0)), ImageBox(bbox=(5.0, 5.0, 60.0, 60.0))),
+        images=(
+            ImageBox(bbox=(0.0, 0.0, 100.0, 100.0)),
+            ImageBox(bbox=(5.0, 5.0, 60.0, 60.0)),
+        ),
     )
     findings = detect_page(page)
     assert [f.verdict for f in findings] == [Verdict.UNCERTAIN]

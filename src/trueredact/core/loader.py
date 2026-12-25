@@ -82,10 +82,14 @@ def _check_size(size: int, max_bytes: int, name: object) -> None:
 
 def _check_header(head: bytes, name: object) -> None:
     if _HEADER not in head:
-        raise LoadError(f"not a valid PDF file (no {_HEADER.decode()} header): {name}", "not_pdf")
+        raise LoadError(
+            f"not a valid PDF file (no {_HEADER.decode()} header): {name}", "not_pdf"
+        )
 
 
-def _check_document(doc: pymupdf.Document, max_pages: int, name: object) -> pymupdf.Document:
+def _check_document(
+    doc: pymupdf.Document, max_pages: int, name: object
+) -> pymupdf.Document:
     # Encrypted documents open fine and fail later at page load
     if doc.needs_pass or doc.is_encrypted:
         doc.close()

@@ -165,15 +165,15 @@ def _leak_card(
         overlays = []
         drew_shape = False
         for finding in findings:
-            if finding.shape is not None:
-                style = _overlay_style(page, finding.shape.bbox)
+            # A /Redact mark paints nothing, so there is no shape to point at
+            for box in finding.covers if finding.shape is not None else ():
+                style = _overlay_style(page, box)
                 overlays.append(f"<span class='hl shape' style='{style}'></span>")
                 drew_shape = True
             overlays += [
                 f"<span class='hl span' style='{_overlay_style(page, span.bbox)}'></span>"
                 for span in finding.covered
             ]
-        # A /Redact mark paints nothing so has no overlay
         legend = []
         if drew_shape:
             legend.append(
@@ -187,9 +187,7 @@ def _leak_card(
         parts.append(
             "<div class='preview'>"
             f"<img alt='Page {page_number} preview' "
-            f"src='data:image/png;base64,{preview}'>"
-            + "".join(overlays)
-            + "</div>"
+            f"src='data:image/png;base64,{preview}'>" + "".join(overlays) + "</div>"
             "<p class='legend'>" + "".join(legend) + "</p>"
         )
 
@@ -231,9 +229,7 @@ def render(report: ScanReport, doc: pymupdf.Document) -> str:
             "document could not be audited. See below.</div>"
         )
     else:
-        banner = (
-            "<div class='banner ok'>No fake redaction found. Every page was audited.</div>"
-        )
+        banner = "<div class='banner ok'>No fake redaction found. Every page was audited.</div>"
 
     body = [
         "<main>",
@@ -280,11 +276,10 @@ def render(report: ScanReport, doc: pymupdf.Document) -> str:
         (
             "<footer>Findings are structural facts read from the PDF's own objects — "
             "which text span sits at which coordinates, painted in which order, and "
-            "what covers it: a filled shape, or a /Redact mark that was never "
-            "applied. No OCR, no image analysis, no machine learning, no network "
-            "access. Text hidden under a raster image, and redactions drawn as "
-            "non-rectangular paths, are not detected; pages with no text layer cannot "
-            "be audited at all.</footer>"
+            "what covers it: a painted shape, a picture, or a /Redact mark that was "
+            "never applied. No OCR, no machine learning, no network access. Text that "
+            "is part of a picture is not read, and pages with no text layer cannot be "
+            "audited at all. This is not a guarantee.</footer>"
         ),
         "</main>",
     ]
@@ -293,11 +288,12 @@ def render(report: ScanReport, doc: pymupdf.Document) -> str:
         "<!doctype html>\n<html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>TrueRedact — {_esc(Path(report.file_path).name)}</title>"
-        f"<style>{_STYLE}</style></head><body>"
-        + "".join(body)
-        + "</body></html>\n"
+        f"<style>{_STYLE}</style></head><body>" + "".join(body) + "</body></html>\n"
     )
 
 
 def write(report: ScanReport, doc: pymupdf.Document, path: str | Path) -> None:
-    Path(path).write_text(render(report, doc), encoding="utf-8")
+    # Built and encoded first, so a failure cannot leave an empty file behind.
+    # Broken characters from a damaged file or an odd file name become "?"
+    content = render(report, doc).encode("utf-8", "replace")
+    Path(path).write_bytes(content)

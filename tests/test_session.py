@@ -25,14 +25,31 @@ def scan(data):
 def test_a_leak_is_reported_as_plain_data():
     result = scan(fx.fake_redacted())
     assert json.loads(json.dumps(result)) == result
-    assert (result["schema"], result["verdict"], result["hidden_words"]) == (2, "leak", 1)
+    assert (result["schema"], result["verdict"], result["hidden_words"]) == (
+        2,
+        "leak",
+        1,
+    )
     assert (result["page_count"], result["pages_checked"]) == (1, 1)
     (finding,) = result["findings"]
     assert set(finding) == {
-        "id", "page", "verdict", "code", "text", "words", "boxes", "cover", "fixable", "reason",
+        "id",
+        "page",
+        "verdict",
+        "code",
+        "text",
+        "words",
+        "boxes",
+        "cover",
+        "fixable",
+        "reason",
     }
     assert (finding["id"], finding["page"], finding["verdict"]) == ("p1-1", 1, "leak")
-    assert (finding["code"], finding["text"], finding["fixable"]) == ("covered", fx.SECRET, True)
+    assert (finding["code"], finding["text"], finding["fixable"]) == (
+        "covered",
+        fx.SECRET,
+        True,
+    )
 
 
 def test_a_clean_file_has_no_findings_and_still_says_what_was_not_checked():
@@ -48,7 +65,11 @@ def test_pages_never_scanned_keep_the_result_uncertain():
     page = session.scan_page(1)
     assert (page["page"], page["verdict"], page["findings"]) == (1, "clean", [])
     result = session.result()
-    assert (result["verdict"], result["pages_checked"], result["page_count"]) == ("uncertain", 1, 2)
+    assert (result["verdict"], result["pages_checked"], result["page_count"]) == (
+        "uncertain",
+        1,
+        2,
+    )
     session.scan_page(2)
     assert session.result()["verdict"] == "clean"
 
@@ -105,3 +126,47 @@ def test_close_can_be_called_twice():
     session = open_session(fx.clean())
     session.close()
     session.close()
+
+
+def test_a_mark_is_named_as_one_and_shows_where_it_is():
+    (finding,) = scan(fx.redact_annotation())["findings"]
+    assert finding["code"] == "redact_mark"
+    assert len(finding["cover"]) == len(finding["boxes"]) == 1
+
+
+@pytest.mark.parametrize(
+    "data, code",
+    [
+        (fx.slide_build(), "repeated"),
+        (fx.photo_over_text(), "image_over"),
+    ],
+)
+def test_uncertain_spots_keep_their_text_and_can_be_fixed_by_choice(data, code):
+    result = scan(data)
+    (finding,) = result["findings"]
+    assert (result["verdict"], result["hidden_words"]) == ("uncertain", 0)
+    assert (finding["code"], finding["text"], finding["fixable"]) == (
+        code,
+        fx.SECRET,
+        True,
+    )
+
+
+def test_a_page_that_cannot_be_read_stays_next_to_the_leaks():
+    result = scan(fx.corrupt_middle_page())
+    assert result["verdict"] == "leak"
+    assert [(f["page"], f["code"]) for f in result["findings"]] == [
+        (1, "covered"),
+        (2, "unreadable"),
+        (3, "covered"),
+    ]
+
+
+def test_a_page_with_only_a_picture_is_uncertain():
+    doc = pymupdf.open()
+    pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 10, 10))
+    pixmap.clear_with(120)
+    doc.new_page().insert_image(pymupdf.Rect(0, 0, 500, 500), pixmap=pixmap)
+    result = scan(doc.tobytes())
+    assert [f["code"] for f in result["findings"]] == ["no_text"]
+    assert result["not_checked"][0] == "pictures"

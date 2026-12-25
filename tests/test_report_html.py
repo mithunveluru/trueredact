@@ -13,6 +13,7 @@ import pytest
 from fixtures import generate_fixtures as fx
 
 from trueredact.cli import build_report
+from trueredact.core.models import CoveredSpan, Finding, ScanReport, Verdict
 from trueredact.core.report_html import render, write
 
 
@@ -107,7 +108,7 @@ def test_clean_document_gets_no_previews_and_an_all_clear():
 
 def test_uncertain_pages_are_listed_but_not_previewed():
     """Previews prove a leak; an unauditable page has nothing proven to show."""
-    page = html_for(fx.image_cover())
+    page = html_for(fx.photo_over_text())
     assert "could not be audited" in page.lower()
     assert "data:image/png;base64," not in page
 
@@ -183,3 +184,12 @@ def test_one_preview_per_page_even_with_several_findings_on_it():
     assert "SECOND-SECRET" in out
     assert out.count("data:image/png;base64,") == 1, "the page image was embedded twice"
     assert out.count("class='hl shape'") == 2, "each cover should still be outlined"
+
+
+def test_text_that_is_not_valid_unicode_still_gives_a_readable_report(tmp_path):
+    span = CoveredSpan("Jane\udfff", (0.0, 0.0, 1.0, 1.0), 1.0, 0, 0)
+    finding = Finding(1, Verdict.FAKE_REDACTION, "r", covered=(span,))
+    out = tmp_path / "r.html"
+    doc = pymupdf.open("pdf", fx.clean())
+    write(ScanReport("name\udcff.pdf", 1, (finding,), "now"), doc, out)
+    assert "Jane" in out.read_bytes().decode("utf-8")

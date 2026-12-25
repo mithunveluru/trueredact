@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from trueredact.core import report_json
 from trueredact.core.models import (
     CoveredSpan,
     Finding,
@@ -87,7 +90,9 @@ def test_has_leak_reflects_findings():
 
 
 def test_a_finding_without_a_shape_serializes_nulls_not_missing_keys():
-    uncertain = Finding(page_number=1, verdict=Verdict.UNCERTAIN, reason="no text layer")
+    uncertain = Finding(
+        page_number=1, verdict=Verdict.UNCERTAIN, reason="no text layer"
+    )
     (finding,) = to_dict(report([uncertain]))["findings"]
     assert finding["shape"] is None
     assert finding["recovered_text"] is None
@@ -102,7 +107,11 @@ def test_output_is_valid_json_and_deterministic():
 
 def test_non_ascii_recovered_text_survives_a_round_trip(tmp_path):
     span = CoveredSpan(
-        text="Ünïcode — 秘密", bbox=(0.0, 0.0, 1.0, 1.0), coverage=1.0, paint_order=0, render_mode=0
+        text="Ünïcode — 秘密",
+        bbox=(0.0, 0.0, 1.0, 1.0),
+        coverage=1.0,
+        paint_order=0,
+        render_mode=0,
     )
     finding = Finding(
         page_number=1, verdict=Verdict.FAKE_REDACTION, reason="r", covered=(span,)
@@ -111,3 +120,27 @@ def test_non_ascii_recovered_text_survives_a_round_trip(tmp_path):
     write(report([finding]), path)
     loaded = json.loads(path.read_text(encoding="utf-8"))
     assert loaded["findings"][0]["covered_spans"][0]["text"] == "Ünïcode — 秘密"
+
+
+@pytest.mark.parametrize("text", ["Jane\udfff", "\ud83dJane"])
+def test_text_that_is_not_valid_unicode_still_gives_a_readable_report(tmp_path, text):
+    span = CoveredSpan(text, (0.0, 0.0, 1.0, 1.0), 1.0, 0, 0)
+    finding = Finding(1, Verdict.FAKE_REDACTION, "r", covered=(span,))
+    out = tmp_path / "r.json"
+    report_json.write(ScanReport("name\udcff.pdf", 1, (finding,), "now"), out)
+    loaded = json.loads(out.read_bytes().decode("utf-8"))
+    assert "Jane" in loaded["findings"][0]["recovered_text"]
+    assert loaded["has_leak"] is True
+
+
+def test_a_report_that_cannot_be_built_leaves_the_old_file_alone(tmp_path, monkeypatch):
+    out = tmp_path / "r.json"
+    out.write_text("old")
+
+    def fail(_report):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(report_json, "dumps", fail)
+    with pytest.raises(RuntimeError):
+        report_json.write(ScanReport("a.pdf", 1, (), "now"), out)
+    assert out.read_text() == "old"

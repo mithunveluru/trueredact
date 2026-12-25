@@ -58,4 +58,7 @@ def dumps(report: ScanReport) -> str:
 
 
 def write(report: ScanReport, path: str | Path) -> None:
-    Path(path).write_text(dumps(report), encoding="utf-8")
+    # Built and encoded first, so a failure cannot leave an empty file behind.
+    # Broken characters from a damaged file or an odd file name become "?"
+    content = dumps(report).encode("utf-8", "replace")
+    Path(path).write_bytes(content)
