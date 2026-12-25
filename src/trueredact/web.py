@@ -69,8 +69,9 @@ def plain_summary(report: ScanReport) -> dict:
         "status": "clean",
         "headline": "Nothing hidden found",
         "detail": (
-            "No hidden-but-recoverable text was found in this file. This finds the "
-            "most common redaction mistakes, so it is not a guarantee the file is safe."
+            "Known problem: a box over only part of a line, such as one name in a "
+            "sentence, is missed today. Do not rely on this answer. Try to select and "
+            "copy the text under each box yourself. This is not a guarantee."
         ),
         "hidden": [],
         "pages": [],

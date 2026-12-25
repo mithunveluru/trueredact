@@ -248,3 +248,9 @@ def test_plain_summary_is_pure(monkeypatch):
         generated_at="2026-01-01T00:00:00Z",
     )
     assert plain_summary(report)["status"] == "clean"
+
+
+def test_a_clean_answer_warns_that_boxes_over_part_of_a_line_are_missed():
+    """Goes when the detector checks single characters. Until then the gap is stated."""
+    summary, _ = scan_bytes(fx.clean(), max_pages=500, max_file_size_mb=100)
+    assert "only part of a line" in summary["detail"]

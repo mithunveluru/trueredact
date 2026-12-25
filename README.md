@@ -8,6 +8,11 @@ and nothing ever leaves your machine.
 
 Use it from a terminal, or drag a file onto a window.
 
+> **Known problem: do not rely on a "nothing found" result yet.** A box drawn over
+> only part of a line, such as one name inside a sentence, is currently missed, and
+> the name can still be copied out of the file. A fix is being worked on. Until then,
+> try to select and copy the text under every box yourself before you send a file.
+
 ## Install
 
 Python 3.11+. One runtime dependency (PyMuPDF), pinned.
