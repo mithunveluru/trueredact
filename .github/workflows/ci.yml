@@ -1,26 +1,167 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
-permissions:
-  contents: read
+# Every job states its own permissions
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  python-lint:
+    name: Python lint, format and types
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: shellcheck install.sh demo.sh
+
+  python-tests:
+    name: Python ${{ matrix.python-version }} tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-      # Current packaging tools keep audit focused on real dependencies
-      - run: pip install -U pip setuptools
       - run: pip install -e ".[dev]"
-      - run: ruff check .
-      - run: pytest
-      - name: Audit dependencies for known vulnerabilities
-        run: pip install pip-audit && pip-audit --progress-spinner off
+      # Each file stays on one worker, different files run side by side
+      - run: pytest -n auto --dist loadfile
+
+  python-audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Current packaging tools keep the audit on the project's own dependencies
+      - run: pip install --upgrade pip setuptools
+      - run: pip install . pip-audit
+      - run: pip-audit --progress-spinner off
+
+  package:
+    name: Wheel in a fresh environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip wheel . --no-deps --wheel-dir dist
+      - name: Install the wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/fresh"
+          "$RUNNER_TEMP/fresh/bin/pip" install dist/*.whl
+          "$RUNNER_TEMP/fresh/bin/python" tests/fixtures/generate_fixtures.py
+      - name: Scan a leaking file and a clean one
+        run: |
+          code=0
+          "$RUNNER_TEMP/fresh/bin/trueredact" scan tests/fixtures/fake_redacted.pdf || code=$?
+          test "$code" -eq 1
+          "$RUNNER_TEMP/fresh/bin/trueredact" scan tests/fixtures/clean.pdf
+      - name: Open the window's address
+        run: |
+          "$RUNNER_TEMP/fresh/bin/trueredact" ui --no-browser > ui.log &
+          for _ in $(seq 50); do
+            url=$(grep -o 'http://127[^ ]*' ui.log) && break
+            sleep 0.2
+          done
+          curl --fail --silent --show-error --output page.html "$url"
+          grep -q TrueRedact page.html
+          kill $!
+
+  installer:
+    name: Installer on ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clean Linux
+            runner: ubuntu-latest
+            container: python:3.12-slim
+          - name: macOS
+            runner: macos-latest
+            container: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./install.sh
+      - name: Scan a leaking file
+        run: |
+          "$HOME/.local/share/trueredact/bin/python" tests/fixtures/generate_fixtures.py
+          code=0
+          "$HOME/.local/bin/trueredact" scan tests/fixtures/fake_redacted.pdf || code=$?
+          test "$code" -eq 1
+      - name: Install over it, then remove it
+        run: |
+          ./install.sh
+          ./install.sh --uninstall
+          test ! -e "$HOME/.local/bin/trueredact"
+          test ! -e "$HOME/.local/share/trueredact"
+          test ! -e "$HOME/.local/share/applications/trueredact.desktop"
+
+  windows:
+    name: Documented Windows commands
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Keep these the same as in the README
+      - run: py -m pip install .
+      - name: Scan a leaking file
+        run: |
+          py tests/fixtures/generate_fixtures.py
+          py -m trueredact.cli scan tests/fixtures/fake_redacted.pdf
+          if ($LASTEXITCODE -ne 1) { throw "expected exit code 1, got $LASTEXITCODE" }
+          py -m trueredact.cli scan tests/fixtures/clean.pdf
+          if ($LASTEXITCODE -ne 0) { throw "expected exit code 0, got $LASTEXITCODE" }

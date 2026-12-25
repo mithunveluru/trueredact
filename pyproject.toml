@@ -29,10 +29,27 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["mypy>=2.5", "pytest>=8", "pytest-xdist>=3.6", "ruff>=0.16"]
 
 [project.scripts]
 trueredact = "trueredact.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.11"
+# Bodies are checked even without annotations. Annotations are not demanded, because
+# most helpers take raw MuPDF objects that have no types.
+check_untyped_defs = true
+extra_checks = true
+strict_equality = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+# Following it into its source takes minutes and gives false errors
+module = ["pymupdf", "pymupdf.*"]
+follow_imports = "skip"
