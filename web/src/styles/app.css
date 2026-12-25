@@ -463,6 +463,7 @@ summary {
   --mark: var(--page-leak);
 
   position: absolute;
+  scroll-margin: 6rem;
   outline: 2px solid var(--mark);
   outline-offset: 2px;
   cursor: pointer;
@@ -476,13 +477,13 @@ summary {
 }
 
 .mark[data-selected] {
-  outline-width: 4px;
+  outline-width: 3px;
 }
 
 .mark-number {
   position: absolute;
-  inset-block-end: calc(100% + 4px);
-  inset-inline-start: -4px;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
   min-width: 1.375rem;
   padding-inline: 0.25rem;
   background: var(--mark);
@@ -491,12 +492,21 @@ summary {
   font-weight: 700;
   line-height: 1.375rem;
   text-align: center;
+  transform: translateY(-50%);
+}
+
+.mark[data-open] {
+  background: var(--page);
+}
+
+.mark[data-open] .mark-number {
+  inset-block-start: calc(-0.6875rem - 4px);
+  inset-inline-start: -4px;
 }
 
 .letters {
   position: absolute;
   overflow: visible;
-  background: var(--page);
   color: var(--page-leak);
   font-family: var(--evidence);
   pointer-events: none;

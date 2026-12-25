@@ -34,6 +34,7 @@ export function Marks(props: {
             data-spot={i === 0 ? finding.id : undefined}
             data-verdict={finding.verdict}
             data-selected={props.selected === finding.id || undefined}
+            data-open={props.shown.has(finding.id) || undefined}
             style={{ ...place(box), animationDelay: `${Math.min(order * 40, 600)}ms` }}
             onClick={() => props.onSelect(finding)}
           >
@@ -60,7 +61,13 @@ export function Letters({ finding, size }: { finding: Finding; size: PageSize })
     const height = (box[3] - box[1]) * size.height
     return (
       <svg key={i} className="letters" style={place(box)} viewBox={`0 0 ${width} ${height}`}>
-        <text x="0" y={height * 0.76} fontSize={height * 0.86} textLength={width} direction="ltr">
+        <text
+          x="0"
+          y={height * 0.76}
+          fontSize={height * 0.86}
+          textLength={width}
+          lengthAdjust="spacingAndGlyphs"
+        >
           {lines[i]}
         </text>
       </svg>

@@ -34,15 +34,16 @@ export function Result(props: {
   )
   const canTick = undecided.some((f) => f.fixable)
 
-  const select = (finding: Finding) => {
+  const select = (finding: Finding, scroll: boolean) => {
     setSelected(finding.id)
     setPage(finding.page)
+    if (!scroll) return
     // The page may have to change first, so the spot is looked up afterwards.
     requestAnimationFrame(() => {
       const spot = document.current?.querySelector(`[data-spot="${CSS.escape(finding.id)}"]`)
       const target = spot ?? document.current
       const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
-      target?.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' })
+      target?.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' })
     })
   }
 
@@ -136,7 +137,7 @@ export function Result(props: {
             size={info.pages[page - 1]!}
             selected={selected}
             shown={props.shown}
-            onSelect={select}
+            onSelect={(finding) => select(finding, false)}
           />
         </PageImage>
         {info.page_count > 1 && (

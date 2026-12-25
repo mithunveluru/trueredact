@@ -12,7 +12,7 @@ export function SpotList(props: {
   included: ReadonlySet<string>
   onShown: (shown: ReadonlySet<string>) => void
   onIncluded: (included: ReadonlySet<string>) => void
-  onSelect: (finding: Finding) => void
+  onSelect: (finding: Finding, scroll: boolean) => void
 }) {
   const { t } = useI18n()
   const { spots, shown, onShown } = props
@@ -105,7 +105,7 @@ function Item({
         type="button"
         className="item-go"
         aria-current={selected === finding.id || undefined}
-        onClick={() => onSelect(finding)}
+        onClick={() => onSelect(finding, true)}
       >
         <span className="item-number">{number}</span>
         <span>
@@ -132,7 +132,7 @@ function Item({
             aria-label={t(open ? 'list.hide_label' : 'list.show_label', { number })}
             onClick={() => {
               onShown(toggled(shown, finding.id))
-              if (!open) onSelect(finding)
+              if (!open) onSelect(finding, false)
             }}
           >
             {t(open ? 'list.hide' : 'list.show')}
