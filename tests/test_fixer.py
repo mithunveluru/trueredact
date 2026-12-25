@@ -13,6 +13,7 @@ import test_covers as covers
 from fixtures import generate_fixtures as fx
 from test_real_producers import REAL
 
+from trueredact.core.extractor import painted_glyphs
 from trueredact.session import Session
 
 LIMITS = {"max_pages": 50, "max_bytes": 5_000_000}
@@ -58,7 +59,9 @@ def shown_bytes(stream):
     for hexed, plain in re.findall(
         rb"<([0-9A-Fa-f\s]*)>|\(((?:\\.|[^\\()])*)\)", stream, re.DOTALL
     ):
-        out += bytes.fromhex(re.sub(rb"\s", b"", hexed).decode()) if hexed else plain
+        digits = re.sub(rb"\s", b"", hexed).decode()
+        digits += "0" * (len(digits) % 2)  # as the PDF rules say
+        out += bytes.fromhex(digits) if hexed else plain
     return out
 
 
@@ -891,3 +894,112 @@ def test_a_page_full_of_drawings_that_share_one_form():
     assert answer["ok"]
     assert text(answer["data"]).count("Mary Jones") == 3
     assert difference(doc.tobytes(), answer["data"]) == 0
+
+
+def boxed_html(html, word):
+    """A page set by a real layout engine, with a box over one word."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_htmlbox((30, 30, 370, 270), html)
+    place = page.get_text("words")[word][:4]
+    page.draw_rect(pymupdf.Rect(place), color=None, fill=(0, 0, 0))
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize(
+    "html, word, left",
+    [
+        ("<p>Dear Zoe\u0301 Smith</p>", 1, "Dear Smith"),
+        (
+            "<p>\u0928\u092e \u0930\u093e\u092e \u0915\u0943 \u0906\u091c</p>",
+            2,
+            "\u0928\u092e \u0930\u093e\u092e \u0906\u091c",
+        ),
+        ("<p>the office staff</p>", 1, "the staff"),
+        (
+            "<p dir='rtl'>\u05e9\u05dc\u05d5\u05dd \u05d3\u05d5\u05d3 \u05db\u05d4\u05df</p>",
+            1,
+            "\u05e9\u05dc\u05d5\u05dd \u05db\u05d4\u05df",
+        ),
+    ],
+    ids=["accent", "hindi", "ligature", "hebrew"],
+)
+def test_no_accent_or_part_of_a_letter_is_left_behind(html, word, left):
+    fixed = check(boxed_html(html, word))
+    page = pymupdf.open("pdf", fixed)[0]
+    painted = "".join(glyph.text for glyph in painted_glyphs(page))
+    assert " ".join(painted.split()) == left
+
+
+def test_a_description_far_above_the_letters_goes_too():
+    """The part and its list of children are objects of their own, as Word writes it."""
+
+    def nested(doc):
+        page = doc[0]
+        section, listed, part, piece = (doc.get_new_xref() for _ in range(4))
+        doc.update_object(section, f"<</S/Sect/K {listed} 0 R/ActualText(Xq7#b)>>")
+        doc.update_object(listed, f"[{part} 0 R]")
+        doc.update_object(part, f"<</S/P/K[{piece} 0 R]/ActualText(Xq7#b)>>")
+        doc.update_object(piece, f"<</Type/MCR/Pg {page.xref} 0 R/MCID 0>>")
+        other = doc.get_new_xref()
+        doc.update_object(other, "<</S/P/K 7/ActualText(Other)>>")
+        doc.xref_set_key(
+            doc.pdf_catalog(),
+            "StructTreeRoot",
+            f"<</K[{section} 0 R {other} 0 R]>>",
+        )
+
+    doc = pymupdf.open(
+        "pdf",
+        raw(
+            "/Span <</MCID 0>> BDC BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET EMC"
+            f"{bar(240)}"
+        ),
+    )
+    nested(doc)
+    _, answer = fix(doc.tobytes())
+    assert answer["ok"], answer
+    after = pymupdf.open("pdf", answer["data"])
+    left = [
+        after.xref_object(x, compressed=True) for x in range(1, after.xref_length())
+    ]
+    assert not any("Xq7" in described for described in left)
+    assert any("(Other)" in described for described in left)
+
+
+def test_the_cost_grows_with_the_pages_and_not_faster():
+    """Every page has a leak and every line has its own structure element."""
+
+    def book(pages, lines=25):
+        doc = pymupdf.open()
+        kids = []
+        root = doc.get_new_xref()
+        for number in range(pages):
+            page = doc.new_page()
+            for line in range(lines):
+                page.insert_text((50, 40 + 25 * line), f"Name {number} x {line}")
+            page.draw_rect(pymupdf.Rect(48, 28, 140, 45), color=None, fill=(0, 0, 0))
+            first = page.get_contents()[0]
+            body = b"/P <</MCID 0>> BDC\n" + page.read_contents() + b"\nEMC"
+            doc.update_stream(first, body)
+            doc.xref_set_key(page.xref, "Contents", f"{first} 0 R")
+            for line in range(4 * lines):
+                kid = doc.get_new_xref()
+                doc.update_object(
+                    kid, f"<</S/P/Pg {page.xref} 0 R/K {line}/ActualText(a)>>"
+                )
+                kids.append(f"{kid} 0 R")
+        doc.update_object(root, f"<</K[{' '.join(kids)}]>>")
+        doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"{root} 0 R")
+        return doc.tobytes()
+
+    def cost(pages):
+        session = Session(book(pages), **LIMITS)
+        for page in range(1, pages + 1):
+            session.scan_page(page)
+        started = time.process_time()
+        assert len(session.fix([])["removed"]) == pages
+        return time.process_time() - started
+
+    small = min(cost(8) for _ in range(2))
+    assert cost(32) < 5.5 * small + 0.5

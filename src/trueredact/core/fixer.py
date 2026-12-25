@@ -12,6 +12,7 @@ page that fails goes back to how it was and its findings are listed for a manual
 """
 
 import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -202,7 +203,16 @@ def _widen(glyphs: list[Glyph], numbers: set[int]) -> set[int]:
         between = range(left + 1, right)
         if len(between) < 50 and all(not glyphs[n].text.strip() for n in between):
             wide.update(between)
+    for number in ordered:
+        after = number + 1
+        while after < len(glyphs) and _is_accent(glyphs[after].text):
+            wide.add(after)
+            after += 1
     return wide
+
+
+def _is_accent(text: str) -> bool:
+    return bool(text) and all(unicodedata.category(c)[0] == "M" for c in text)
 
 
 def _prepare(doc: pymupdf.Document, page: pymupdf.Page) -> None:
@@ -233,10 +243,11 @@ def _clean_page(
     number: int,
     findings: dict[str, Finding],
     kept: list[Finding],
-) -> tuple[set[int], list[BBox]]:
+) -> tuple[set[int], list[BBox], set[int]]:
     """Take the findings out of one page. `kept` are leaks that have to stay.
 
-    Returns the numbers of the glyphs, and the areas that may look different now.
+    Returns the numbers of the glyphs, the areas that may look different now, and the
+    marked stretches that lost letters.
     """
     page = doc[number]
     glyphs = _every_glyph(page)
@@ -261,7 +272,7 @@ def _clean_page(
         _filter_options(remover),
     )
     page = doc.reload_page(page)
-    _forget_descriptions(doc, page, described)
+    silent = _forget_descriptions(doc, page, described)
     _clean_annotations(doc, page, glyphs, remover)
     unsure = remover.unsure()
     if unsure:
@@ -276,7 +287,7 @@ def _clean_page(
         page = _blank_pictures(doc, page, blank)
     painted = _finish_marks(page, findings, kept)
     _drop_links(doc, page, findings)
-    return numbers, blank + painted
+    return numbers, blank + painted, silent
 
 
 # ----------------------------------------------- the same words behind the letters
@@ -315,14 +326,15 @@ def _descriptions(doc: pymupdf.Document, page: pymupdf.Page) -> _Described | Non
 
 def _forget_descriptions(
     doc: pymupdf.Document, page: pymupdf.Page, before: _Described | None
-) -> None:
+) -> set[int]:
     """Remove what a screen reader would say for stretches that lost letters. MuPDF
-    leaves it in place, both next to the letters and in the document structure."""
+    leaves it in place. Returns the numbers of these stretches, because the document
+    structure can describe them once more."""
     if before is None:
-        return
+        return set()
     after = _descriptions(doc, page)
     if after is None:
-        return
+        return set()
     marks, streams = after
     if len(marks) == len(before[0]):
         marks = [
@@ -337,40 +349,53 @@ def _forget_descriptions(
             doc.update_stream(number or page.get_contents()[0], clean)
             if not number:
                 doc.xref_set_key(page.xref, "Contents", f"{page.get_contents()[0]} 0 R")
-    changed = {mark.mcid for mark in marks if mark.mcid is not None}
-    for xref in range(1, doc.xref_length()) if changed else ():
-        if doc.xref_get_key(xref, "ActualText")[0] == "string" and changed & (
-            _described_marks(doc, xref, page.xref)
-        ):
-            doc.xref_set_key(xref, "ActualText", "null")
+    return {mark.mcid for mark in marks if mark.mcid is not None}
 
 
 _REFERENCE = re.compile(r"(\d+) 0 R")
+_PART = re.compile(r"<<.*?>>")
 
 
-def _described_marks(
-    doc: pymupdf.Document, element: int, page: int, depth: int = 0
-) -> set[int]:
-    """Numbers of the marked stretches on a page that belong to a structure element."""
-    kind, kids = doc.xref_get_key(element, "K")
-    where = doc.xref_get_key(element, "Pg")
-    own = where[0] != "xref" or where[1].startswith(f"{page} ")
-    marks: set[int] = set()
-    for part in re.findall(r"<<.*?>>", kids):
-        there = re.search(r"/Pg (\d+) 0 R", part)
-        number = re.search(r"/MCID (\d+)", part)
-        if number and (int(there[1]) == page if there else own):
-            marks.add(int(number[1]))
-    kids = re.sub(r"<<.*?>>", " ", kids)
-    if own and kind in ("int", "array"):
-        marks |= {int(n) for n in re.findall(r"\d+", _REFERENCE.sub(" ", kids))}
-    number = doc.xref_get_key(element, "MCID")
-    if own and number[0] == "int":
-        marks.add(int(number[1]))
-    if depth < 50:
-        for kid in _REFERENCE.findall(kids):
-            marks |= _described_marks(doc, int(kid), page, depth + 1)
-    return marks
+def _forget_structure(doc: pymupdf.Document, changed: dict[int, set[int]]) -> None:
+    """Remove the spoken text of every part of the document structure that contains a
+    changed stretch. `changed` has the numbers of the stretches for each page.
+
+    One pass over the file notes who contains what, then it goes up from the touched
+    parts. Doing this page by page would be slow in a long document.
+    """
+    if not any(changed.values()):
+        return
+    above: dict[int, set[int]] = defaultdict(set)
+    touched = []
+    for xref in range(1, doc.xref_length()):
+        kind, kids = doc.xref_get_key(xref, "K")
+        number = doc.xref_get_key(xref, "MCID")
+        if kind == "null" and number[0] != "int":
+            continue
+        if kind == "xref" and doc.xref_object(int(kids.split()[0]))[:1] == "[":
+            kind, kids = "array", doc.xref_object(int(kids.split()[0]), compressed=True)
+        for kid in _REFERENCE.findall(_PART.sub(" ", kids)):
+            above[int(kid)].add(xref)
+        page = doc.xref_get_key(xref, "Pg")
+        own = {int(page[1].split()[0])} if page[0] == "xref" else set(changed)
+        marks = [(own, number[1])] if number[0] == "int" else []
+        for part in _PART.findall(kids):
+            there = re.search(r"/Pg (\d+) 0 R", part)
+            inside = re.search(r"/MCID (\d+)", part)
+            if inside:
+                marks.append(({int(there[1])} if there else own, inside[1]))
+        if kind in ("int", "array"):
+            plain = _REFERENCE.sub(" ", _PART.sub(" ", kids))
+            marks += [(own, n) for n in re.findall(r"\d+", plain)]
+        if any(int(n) in changed.get(p, ()) for pages, n in marks for p in pages):
+            touched.append(xref)
+    done = set(touched)
+    while touched:
+        xref = touched.pop()
+        if doc.xref_get_key(xref, "ActualText")[0] == "string":
+            doc.xref_set_key(xref, "ActualText", "null")
+        touched += above[xref] - done
+        done |= above[xref]
 
 
 # ------------------------------------------------------------ fields and comments
@@ -821,19 +846,23 @@ def _write(job: _Job, todo: dict[str, Finding], manual: dict[str, Finding]):
         pages[finding.page_number - 1][name] = finding
     failed: set[str] = set()
     changed: dict[int, tuple[set[int], list[BBox]]] = {}
+    spoken: dict[int, set[int]] = {}
     doc = pymupdf.open(stream=job.data, filetype="pdf")
     try:
         contents = _contents(doc)
         for number, findings in pages.items():
             kept = [f for f in manual.values() if f.page_number == number + 1]
             try:
-                changed[number] = _clean_page(doc, number, findings, kept)
+                gone, areas, silent = _clean_page(doc, number, findings, kept)
+                changed[number] = gone, areas
+                spoken[doc.page_xref(number)] = silent
             except _CannotFix as problem:
                 failed |= problem.ids or set(findings)
             except Exception:  # noqa: BLE001 - any failure means: not this way
                 failed |= set(findings)
         if failed:
             raise _CannotFix(failed)
+        _forget_structure(doc, spoken)
         contents |= _contents(doc)
         secrets = _secrets(todo.values(), job.readable)
         _hide_elsewhere(doc, secrets, contents, change=True)
