@@ -1,12 +1,16 @@
 version: 2
 updates:
-  # PyMuPDF is hard-pinned for detection correctness, so a bump is a deliberate
-  # decision that needs the test suite to pass. Dependabot raises it; a human takes it.
+  # PyMuPDF is pinned exactly, because its geometry decides verdicts.
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    ignore:
+      # The web app needs a browser wheel (pyemscripten wasm32) and no 2.x release
+      # has one on PyPI. Remove this once one does.
+      - dependency-name: pymupdf
+        versions: [">=2"]
 
   - package-ecosystem: github-actions
     directory: /
