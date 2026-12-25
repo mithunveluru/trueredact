@@ -5,9 +5,12 @@ only wires them together and decides how to say the result out loud.
 """
 
 import argparse
+import errno
+import io
+import os
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,6 +32,8 @@ Deliberately distinct from EXIT_CLEAN: reporting "all clear" for a document whos
 pages we could not read would be exactly the false assurance this tool exists to
 prevent. See DECISIONS.md.
 """
+EXIT_STOPPED = 130
+"""Stopped with Ctrl+C, the number shells use for it."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             f"exit codes: {EXIT_CLEAN} no leak found, {EXIT_LEAK} leak found, "
             f"{EXIT_ERROR} scan could not run, {EXIT_UNCERTAIN} no leak found but "
-            "some pages could not be audited"
+            f"some pages could not be audited, {EXIT_STOPPED} stopped with Ctrl+C"
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -71,11 +76,14 @@ def build_parser() -> argparse.ArgumentParser:
     ui = sub.add_parser(
         "ui", help="open a drag-and-drop window for checking files without the terminal"
     )
+    # Checked in _run_ui, for one plain sentence instead of a usage dump
     ui.add_argument(
-        "--port", type=int, default=0, help="port to listen on (default: pick a free one)"
+        "--port", default="0", help="port to listen on (default: pick a free one)"
     )
     ui.add_argument(
-        "--no-browser", action="store_true", help="print the address instead of opening it"
+        "--no-browser",
+        action="store_true",
+        help="print the address instead of opening it",
     )
     ui.add_argument(
         "--max-pages",
@@ -111,12 +119,20 @@ def _render_finding(finding: Finding) -> list[str]:
     lines = [f"{label:<4}  page {finding.page_number}: {finding.reason}"]
     if finding.recovered_text:
         # Only say hidden where that was established
-        caption = "hidden text" if finding.verdict is Verdict.FAKE_REDACTION else "text in question"
+        caption = (
+            "hidden text"
+            if finding.verdict is Verdict.FAKE_REDACTION
+            else "text in question"
+        )
         lines.append(f"        {caption}: {finding.recovered_text!r}")
     if finding.shape is not None:
         x0, y0, x1, y1 = finding.shape.bbox
         lines.append(f"        region: ({x0:.1f}, {y0:.1f}) to ({x1:.1f}, {y1:.1f})")
     return lines
+
+
+def _pages(findings: Sequence[Finding]) -> str:
+    return ", ".join(str(page) for page in sorted({f.page_number for f in findings}))
 
 
 def render_summary(report: ScanReport, *, verbose: bool) -> str:
@@ -132,20 +148,64 @@ def render_summary(report: ScanReport, *, verbose: bool) -> str:
         lines.append("")
 
     if leaks:
-        pages = sorted({f.page_number for f in leaks})
         lines.append(
-            f"FAKE REDACTION FOUND: {len(leaks)} on page(s) "
-            f"{', '.join(str(p) for p in pages)}. The text above is still in the file."
+            f"FAKE REDACTION FOUND: {len(leaks)} on page(s) {_pages(leaks)}. "
+            "The text above is still in the file."
         )
+    elif unsure:
+        lines.append("no fake redaction found on the pages that could be checked")
     else:
         lines.append("no fake redaction found")
     if unsure:
-        lines.append(f"{len(unsure)} page-level finding(s) could not be audited")
+        lines.append(
+            f"NOT FULLY CHECKED: page(s) {_pages(unsure)} could not be audited. "
+            "Look at them yourself."
+        )
     lines.append(f"{len(clean)} page(s) clean")
     return "\n".join(lines)
 
 
-def _write_report(label: str, write, path: str) -> list[str]:
+def _say(text: str = "", *, error: bool = False) -> None:
+    """Print and flush. A reader that went away, as in `| head`, changes nothing:
+    the reports are still written and the exit code still carries the verdict."""
+    stream = sys.stderr if error else sys.stdout
+    if stream is None:  # a desktop launch may have no output at all
+        return
+    try:
+        if text:
+            print(text, file=stream)
+        stream.flush()
+    except OSError as exc:
+        # Python flushes again on exit, so the broken stream needs a working target
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, stream.fileno())
+        os.close(devnull)
+        if not error and not isinstance(exc, BrokenPipeError):
+            _say(f"error: could not print the result: {exc.strerror}", error=True)
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)  # also sees through hard links
+    except OSError:  # at least one does not exist yet
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _output_conflict(args: argparse.Namespace) -> str | None:
+    """Why the report paths would destroy something, or None."""
+    for flag, path in (("--json", args.json), ("--html", args.html)):
+        if path is not None and _same_file(path, args.pdf):
+            return f"{flag} {path} would overwrite the file being scanned, use another name"
+    if (
+        args.json is not None
+        and args.html is not None
+        and _same_file(args.json, args.html)
+    ):
+        return "--json and --html point at the same file, use two names"
+    return None
+
+
+def _write_report(label: str, write: Callable[[], None], path: str) -> list[str]:
     """Write one report. Returns the label if it failed, so the caller can react.
 
     Reported rather than raised: the verdict has already been printed by the time
@@ -154,59 +214,80 @@ def _write_report(label: str, write, path: str) -> list[str]:
     try:
         write()
     except Exception as exc:  # noqa: BLE001 - the verdict must survive any writer
-        print(f"error: could not write the {label} report: {exc}", file=sys.stderr)
+        _say(f"error: could not write the {label} report: {exc}", error=True)
         return [label]
-    print(f"wrote {label} report to {Path(path)}")
+    _say(f"wrote {label} report to {Path(path)}")
     return []
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def _run_ui(args: argparse.Namespace) -> int:
+    # Imported here so scan does not load the server
+    from . import web
 
-    # MuPDF font warnings are cosmetic; -v restores them
-    if not getattr(args, "verbose", False):
-        pymupdf.TOOLS.mupdf_display_warnings(False)
-
-    if args.command == "ui":
-        # Imported here so scan does not load the server
-        from . import web
-
+    port = int(args.port) if len(args.port) <= 5 and args.port.isdecimal() else -1
+    if not 0 <= port <= 65535:
+        _say(
+            f"error: {args.port!r} is not a port, use a number from 1 to 65535 "
+            "or leave --port out",
+            error=True,
+        )
+        return EXIT_ERROR
+    try:
         return web.serve(
-            port=args.port,
+            port=port,
             open_browser=not args.no_browser,
             max_pages=args.max_pages,
             max_file_size_mb=args.max_file_size_mb,
         )
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            why = f"port {port} is already in use, pick another or leave --port out"
+        elif exc.errno == errno.EACCES:
+            why = f"this user may not use port {port}, pick another or leave --port out"
+        else:
+            why = f"could not run the window: {exc.strerror or exc}"
+        _say(f"error: {why}", error=True)
+        return EXIT_ERROR
 
+
+def _run_scan(args: argparse.Namespace) -> int:
     doc = None
     try:
         try:
+            if conflict := _output_conflict(args):
+                raise LoadError(conflict)
             doc = load(
                 args.pdf,
                 max_pages=args.max_pages,
                 max_file_size_mb=args.max_file_size_mb,
             )
-            report = build_report(doc, str(args.pdf))
         except LoadError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            _say(f"error: {exc}", error=True)
             return EXIT_ERROR
+        except (OSError, ValueError) as exc:
+            _say(f"error: cannot read {args.pdf}: {exc}", error=True)
+            return EXIT_ERROR
+
+        try:
+            report = build_report(doc, str(args.pdf))
+            summary = render_summary(report, verbose=args.verbose)
         except Exception as exc:  # noqa: BLE001 - never show a raw traceback by default
             if args.verbose:
                 traceback.print_exc()
-            print(f"error: unexpected {type(exc).__name__}: {exc}", file=sys.stderr)
-            print("re-run with -v for a full traceback", file=sys.stderr)
+            _say(f"error: unexpected {type(exc).__name__}: {exc}", error=True)
+            _say("re-run with -v for a full traceback", error=True)
             return EXIT_ERROR
 
         # Printed first so a failed write cannot bury it
-        print(render_summary(report, verbose=args.verbose))
+        _say(summary)
 
         # Written while the document is open for HTML previews
         unwritten = []
-        if args.json:
+        if args.json is not None:
             unwritten += _write_report(
                 "JSON", lambda: report_json.write(report, args.json), args.json
             )
-        if args.html:
+        if args.html is not None:
             unwritten += _write_report(
                 "HTML", lambda: report_html.write(report, doc, args.html), args.html
             )
@@ -222,6 +303,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     if report.has_uncertainty:
         return EXIT_UNCERTAIN
     return EXIT_CLEAN
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # Escape what the terminal cannot show, rather than crash on it
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+    try:
+        args = build_parser().parse_args(argv)
+
+        # MuPDF font warnings are cosmetic; -v restores them
+        if not getattr(args, "verbose", False):
+            pymupdf.TOOLS.mupdf_display_warnings(False)
+
+        return _run_ui(args) if args.command == "ui" else _run_scan(args)
+    except KeyboardInterrupt:
+        _say("stopped, the check was not finished", error=True)
+        return EXIT_STOPPED
+    finally:
+        # argparse and the server print without flushing
+        _say()
+        _say(error=True)
 
 
 if __name__ == "__main__":
