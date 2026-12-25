@@ -1,0 +1,7 @@
+dist
+public/engine
+src/engine/manifest.json
+package-lock.json
+test-results
+playwright-report
+.cache

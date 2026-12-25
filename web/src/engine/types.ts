@@ -1,0 +1,135 @@
+// The Session contract of src/trueredact/session.py, as the interface sees it.
+
+export type Verdict = 'leak' | 'uncertain' | 'clean'
+
+export type FindingCode =
+  | 'covered'
+  | 'redact_mark'
+  | 'partly_covered'
+  | 'repeated'
+  | 'image_over'
+  | 'order_unknown'
+  | 'blend_unknown'
+  | 'no_text'
+  | 'unreadable'
+  | 'limit'
+
+export type NotCheckedCode = 'pictures' | 'attachments' | 'properties' | 'uncovered_names'
+
+/** x0, y0, x1, y1 as fractions of the displayed page. */
+export type Box = [number, number, number, number]
+
+export interface Finding {
+  id: string
+  page: number
+  verdict: 'leak' | 'uncertain'
+  code: FindingCode
+  text: string
+  words: number
+  boxes: Box[]
+  cover: Box[]
+  fixable: boolean
+  reason: string
+}
+
+export interface PageResult {
+  page: number
+  verdict: Verdict
+  hidden_words: number
+  findings: Finding[]
+}
+
+export interface ScanResult {
+  schema: number
+  verdict: Verdict
+  page_count: number
+  pages_checked: number
+  hidden_words: number
+  findings: Finding[]
+  not_checked: NotCheckedCode[]
+}
+
+export interface PageSize {
+  page: number
+  width: number
+  height: number
+}
+
+export interface DocumentInfo {
+  page_count: number
+  pages: PageSize[]
+}
+
+export interface FixReport {
+  ok: boolean
+  removed: string[]
+  checks: { rescan: boolean; text_gone: boolean; neighbours_kept: boolean }
+  manual: string[]
+}
+
+export interface FixResult extends FixReport {
+  /** Only there when every check passed. */
+  file: Blob | null
+}
+
+/** Codes from the engine, then the ones only an interface can meet. */
+export type ProblemCode =
+  | 'not_pdf'
+  | 'locked'
+  | 'damaged'
+  | 'too_large'
+  | 'too_many_pages'
+  | 'empty'
+  | 'load_failed'
+  | 'offline'
+  | 'old_browser'
+  | 'crashed'
+
+export class EngineProblem extends Error {
+  readonly code: ProblemCode
+  /** False when only this request failed and the engine still works. */
+  readonly fatal: boolean
+  constructor(code: ProblemCode, detail = '', fatal = true) {
+    super(detail || code)
+    this.code = code
+    this.fatal = fatal
+  }
+}
+
+export type LoadState =
+  | { state: 'idle' }
+  | { state: 'loading'; loaded: number; total: number }
+  | { state: 'starting' }
+  | { state: 'ready' }
+  | { state: 'failed'; code: 'load_failed' | 'offline' }
+
+export interface ScanOptions {
+  onOpen?: (info: DocumentInfo) => void
+  onPage?: (page: PageResult, info: DocumentInfo) => void
+  signal?: AbortSignal
+}
+
+export type Copy = 'original' | 'fixed'
+
+export interface Limits {
+  megabytes: number
+  pages: number
+}
+
+export interface Engine {
+  /** True when this page talks to the program on the same computer. */
+  readonly local: boolean
+  readonly limits: Limits
+  readonly load: LoadState
+  /** Called at each change of `load`. Returns the way to stop. */
+  watch(listener: (load: LoadState) => void): () => void
+  /** Get ready ahead of a file. Never throws, see `load`. */
+  prepare(): Promise<void>
+  scan(file: File, options?: ScanOptions): Promise<ScanResult>
+  /** Removes every fixable leak, and the uncertain findings listed here. */
+  fix(include: string[]): Promise<FixResult>
+  /** Null when this one page cannot be drawn. */
+  renderPage(page: number, width: number, copy?: Copy): Promise<Blob | null>
+  /** Drop the open file and stop what is running. */
+  cancel(): void
+}

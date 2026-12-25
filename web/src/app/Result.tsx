@@ -1,0 +1,175 @@
+import { useMemo, useRef, useState } from 'react'
+import type { DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
+import { useI18n } from '../i18n'
+import { Marks } from './Marks'
+import { PageImage } from './PageImage'
+import { SpotList } from './SpotList'
+
+export function Result(props: {
+  engine: Engine
+  file: File
+  info: DocumentInfo
+  result: ScanResult
+  shown: ReadonlySet<string>
+  onShown: (shown: ReadonlySet<string>) => void
+  onFixed: (fix: FixResult) => void
+  onAnother: () => void
+  onFail: (error: unknown) => void
+}) {
+  const { t, plural, rich, list } = useI18n()
+  const { result, info, engine } = props
+  const spots = useMemo(
+    () => result.findings.map((finding, i) => ({ number: i + 1, finding })),
+    [result],
+  )
+  const [page, setPage] = useState(result.findings[0]?.page ?? 1)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [included, setIncluded] = useState<ReadonlySet<string>>(new Set())
+  const [fixing, setFixing] = useState<'no' | 'busy' | 'refused'>('no')
+  const document = useRef<HTMLDivElement>(null)
+
+  const undecided = result.findings.filter((f) => f.verdict === 'uncertain')
+  const canFix = result.findings.some(
+    (f) => f.fixable && (f.verdict === 'leak' || included.has(f.id)),
+  )
+  const canTick = undecided.some((f) => f.fixable)
+
+  const select = (finding: Finding) => {
+    setSelected(finding.id)
+    setPage(finding.page)
+    // The page may have to change first, so the spot is looked up afterwards.
+    requestAnimationFrame(() => {
+      const spot = document.current?.querySelector(`[data-spot="${CSS.escape(finding.id)}"]`)
+      const target = spot ?? document.current
+      const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+      target?.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' })
+    })
+  }
+
+  const fix = async () => {
+    if (fixing === 'busy') return
+    setFixing('busy')
+    try {
+      const done = await engine.fix([...included])
+      if (done.file) props.onFixed(done)
+      else setFixing('refused')
+    } catch (error) {
+      props.onFail(error)
+    }
+  }
+
+  const file = { file: <bdi>{props.file.name}</bdi> }
+  const title = {
+    leak: () =>
+      result.hidden_words ? plural('result.leak', result.hidden_words) : t('result.leak_no_count'),
+    uncertain: () => t('result.uncertain'),
+    clean: () => t('result.clean'),
+  }[result.verdict]()
+
+  return (
+    <div className="work" data-verdict={result.verdict}>
+      <div className="answer">
+        <h1 tabIndex={-1} className="verdict">
+          {title}
+        </h1>
+        <div className="lead">
+          <p>{rich(`result.${result.verdict}_lead`, file)}</p>
+          {result.verdict === 'leak' && undecided.length > 0 && (
+            <p className="unsure">{plural('result.also_uncertain', undecided.length)}</p>
+          )}
+          {result.pages_checked < result.page_count && (
+            <p className="unsure">
+              {t('result.pages_checked', {
+                checked: result.pages_checked,
+                total: result.page_count,
+              })}
+            </p>
+          )}
+        </div>
+        <div className="actions">
+          {canFix && (
+            <button
+              type="button"
+              className="button primary"
+              aria-disabled={fixing === 'busy' || undefined}
+              onClick={() => void fix()}
+            >
+              {t(fixing === 'busy' ? 'result.fixing' : 'result.download')}
+            </button>
+          )}
+          <button
+            type="button"
+            className={canFix ? 'button' : 'button primary'}
+            onClick={props.onAnother}
+          >
+            {t('result.another')}
+          </button>
+        </div>
+        <div className="small-print">
+          {canFix && <p>{t('result.original_kept')}</p>}
+          {!canFix && canTick && <p>{t('result.tick_to_fix')}</p>}
+          <p>
+            {t('result.not_checked', {
+              list: list(result.not_checked.map((code) => t(`not_checked.${code}`))),
+            })}
+          </p>
+        </div>
+        <div role="alert">
+          {fixing === 'refused' && (
+            <div className="notice">
+              <h2>{t('result.no_fix_title')}</h2>
+              <p>{t('result.no_fix_body')}</p>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="document" ref={document}>
+        <PageImage
+          engine={engine}
+          size={info.pages[page - 1]!}
+          total={info.page_count}
+          onFail={props.onFail}
+        >
+          <Marks
+            key={page}
+            spots={spots.filter(({ finding }) => finding.page === page)}
+            size={info.pages[page - 1]!}
+            selected={selected}
+            shown={props.shown}
+            onSelect={select}
+          />
+        </PageImage>
+        {info.page_count > 1 && (
+          <nav className="pager">
+            <button
+              type="button"
+              className="button small"
+              aria-disabled={page === 1 || undefined}
+              onClick={() => setPage(Math.max(1, page - 1))}
+            >
+              {t('page.previous')}
+            </button>
+            <span role="status">{t('page.label', { page, total: info.page_count })}</span>
+            <button
+              type="button"
+              className="button small"
+              aria-disabled={page === info.page_count || undefined}
+              onClick={() => setPage(Math.min(info.page_count, page + 1))}
+            >
+              {t('page.next')}
+            </button>
+          </nav>
+        )}
+      </div>
+      <SpotList
+        spots={spots}
+        selected={selected}
+        shown={props.shown}
+        included={included}
+        onShown={props.onShown}
+        onIncluded={setIncluded}
+        onSelect={select}
+      />
+    </div>
+  )
+}

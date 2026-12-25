@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  --paper: #f3f5f7;
+  --ink: #11161c;
+  --quiet: #55606b;
+  --carbon: #2b3fd6;
+  --leak: #c42b14;
+  --clear: #0b6e52;
+  --unsure: #8a5200;
+  --line: color-mix(in srgb, var(--ink) 18%, transparent);
+  --raised: #fff;
+  --on-carbon: #fff;
+
+  /* A document page is white with black bars in both themes. */
+  --page: #fff;
+  --page-ink: #11161c;
+  --page-leak: #c42b14;
+  --page-unsure: #8a5200;
+  --page-carbon: #2b3fd6;
+
+  --sans: 'Public Sans Variable', system-ui, sans-serif;
+  --evidence: 'Courier Prime', 'Courier New', monospace;
+  --fast: 160ms ease-out;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #11161c;
+    --ink: #f3f5f7;
+    --quiet: #9aa6b2;
+    --carbon: #93a0ff;
+    --leak: #ff8068;
+    --clear: #4fd1a5;
+    --unsure: #f0b04a;
+    --raised: #1a2129;
+    --on-carbon: #11161c;
+  }
+}

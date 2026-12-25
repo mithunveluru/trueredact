@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  EngineProblem,
+  type DocumentInfo,
+  type Engine,
+  type FixResult,
+  type ProblemCode,
+  type ScanResult,
+} from '../engine'
+import { Checking, type Progress } from './Checking'
+import { Fixed } from './Fixed'
+import { Footer, Header } from './Frame'
+import { fixedName, saveFile } from './files'
+import { Problem } from './Problem'
+import { Result } from './Result'
+import { Start } from './Start'
+import { useFileDrop } from './useFileDrop'
+
+type View =
+  | { name: 'start' }
+  | { name: 'checking'; file: File; progress: Progress | null }
+  | { name: 'result'; file: File; info: DocumentInfo; result: ScanResult }
+  | { name: 'fixed'; file: File; info: DocumentInfo; result: ScanResult; fix: FixResult }
+  | { name: 'problem'; code: ProblemCode; file: File | null }
+
+const codeOf = (error: unknown): ProblemCode =>
+  error instanceof EngineProblem ? error.code : 'crashed'
+
+export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
+  const [view, setView] = useState<View>(
+    tooOld ? { name: 'problem', code: 'old_browser', file: null } : { name: 'start' },
+  )
+  const [shown, setShown] = useState<ReadonlySet<string>>(new Set())
+  const run = useRef<AbortController | null>(null)
+  const load = useSyncExternalStore(
+    useCallback((notify) => engine.watch(notify), [engine]),
+    () => engine.load,
+  )
+
+  const stop = useCallback(() => {
+    if (!run.current) return
+    run.current.abort()
+    run.current = null
+    engine.cancel()
+  }, [engine])
+
+  const runCheck = useCallback(
+    async (file: File) => {
+      stop()
+      const mine = new AbortController()
+      run.current = mine
+      setShown(new Set())
+      setView({ name: 'checking', file, progress: null })
+      let info: DocumentInfo | null = null
+      let found = 0
+      const show = (progress: Progress) => {
+        if (run.current === mine) setView({ name: 'checking', file, progress })
+      }
+      try {
+        const result = await engine.scan(file, {
+          signal: mine.signal,
+          onOpen: (opened) => {
+            info = opened
+            show({ info: opened, done: 0, found })
+          },
+          onPage: ({ page, findings }, opened) => {
+            found += findings.length
+            show({ info: opened, done: page, found })
+          },
+        })
+        if (run.current === mine && info) setView({ name: 'result', file, info, result })
+      } catch (error) {
+        if (run.current === mine) setView({ name: 'problem', code: codeOf(error), file })
+      }
+    },
+    [engine, stop],
+  )
+  const check = useCallback((file: File) => void runCheck(file), [runCheck])
+
+  const restart = useCallback(() => {
+    stop()
+    setView({ name: 'start' })
+  }, [stop])
+
+  const fail = useCallback((error: unknown) => {
+    setView((now) => ({
+      name: 'problem',
+      code: codeOf(error),
+      file: 'file' in now ? now.file : null,
+    }))
+  }, [])
+
+  const dragging = useFileDrop(check, !tooOld)
+
+  useIdleStart(engine, tooOld)
+  const main = useFocusOnChange(view.name)
+
+  return (
+    <>
+      <Header />
+      <main ref={main} className="main" data-view={view.name}>
+        {view.name === 'start' && (
+          <Start engine={engine} load={load} dragging={dragging} onFile={check} onFail={fail} />
+        )}
+        {view.name === 'checking' && (
+          <Checking
+            engine={engine}
+            file={view.file}
+            load={load}
+            progress={view.progress}
+            onCancel={restart}
+          />
+        )}
+        {view.name === 'result' && (
+          <Result
+            key={view.file.name + view.file.lastModified}
+            engine={engine}
+            file={view.file}
+            info={view.info}
+            result={view.result}
+            shown={shown}
+            onShown={setShown}
+            onAnother={restart}
+            onFail={fail}
+            onFixed={(fix) => {
+              if (fix.file) saveFile(fix.file, fixedName(view.file.name))
+              setView({ ...view, name: 'fixed', fix })
+            }}
+          />
+        )}
+        {view.name === 'fixed' && (
+          <Fixed
+            engine={engine}
+            file={view.file}
+            info={view.info}
+            result={view.result}
+            fix={view.fix}
+            shown={shown}
+            onShown={setShown}
+            onAnother={restart}
+            onFail={fail}
+          />
+        )}
+        {view.name === 'problem' && (
+          <Problem
+            code={view.code}
+            engine={engine}
+            onFile={check}
+            onRetry={view.file ? () => check(view.file!) : restart}
+          />
+        )}
+      </main>
+      <Footer engine={engine} />
+    </>
+  )
+}
+
+/** Fetches the engine once the page has settled, unless the visitor saves data. */
+function useIdleStart(engine: Engine, tooOld: boolean) {
+  useEffect(() => {
+    if (tooOld || savesData()) return
+    const start = () => void engine.prepare()
+    if ('requestIdleCallback' in window) {
+      const id = requestIdleCallback(start, { timeout: 4000 })
+      return () => cancelIdleCallback(id)
+    }
+    const id = setTimeout(start, 1500)
+    return () => clearTimeout(id)
+  }, [engine, tooOld])
+}
+
+export function savesData() {
+  const connection = (navigator as { connection?: { saveData?: boolean } }).connection
+  return connection?.saveData === true || matchMedia('(prefers-reduced-data: reduce)').matches
+}
+
+/** The control that was pressed is gone after a change, so focus goes to the new heading. */
+function useFocusOnChange(name: string) {
+  const main = useRef<HTMLElement>(null)
+  const first = useRef(name)
+  useEffect(() => {
+    if (first.current === name) return
+    first.current = ''
+    main.current?.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0 })
+  }, [name])
+  return main
+}

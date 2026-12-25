@@ -1,0 +1,8 @@
+node_modules/
+dist/
+public/engine/
+public/example.pdf
+test-results/
+playwright-report/
+.cache/
+src/engine/manifest.json
