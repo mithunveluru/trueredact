@@ -4,7 +4,7 @@
 # never drift from what the test suite actually verifies.
 set -uo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 2
 FIXTURES=tests/fixtures
 OUT="${TMPDIR:-/tmp}/trueredact-demo"
 mkdir -p "$OUT"
@@ -42,7 +42,7 @@ step "Building fixtures"
   echo "demo: could not generate fixtures" >&2
   exit 2
 }
-echo "generated $(ls "$FIXTURES"/*.pdf | wc -l) fixture PDFs using $PY"
+echo "fixture PDFs built with $PY"
 
 step "1. A clean document — nothing was ever redacted"
 run trueredact scan "$FIXTURES/clean.pdf"
