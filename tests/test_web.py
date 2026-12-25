@@ -480,7 +480,11 @@ def test_a_check_nobody_waits_for_is_stopped(server, page, slow_page):
     with by_hand(page, "/api/scan?page=1", 0):
         time.sleep(0.3)
         assert process.is_alive()
-    process.join(timeout=1)
+    # Not join: the window waits for it as well, and for a moment only one of two
+    # waiting threads knows that a process has ended
+    deadline = time.monotonic() + 1
+    while process.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert not process.is_alive()
 
 
