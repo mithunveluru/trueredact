@@ -5,6 +5,7 @@ object of the new file and looks for the words, and for the glyph codes behind t
 """
 
 import re
+import time
 
 import pymupdf
 import pytest
@@ -262,3 +263,477 @@ def test_a_fixed_file_fixed_again_stays_the_same():
     fixed = check(covers.build(covers.HIDING["black box"]))
     _, answer = fix(fixed)
     assert (answer["data"], answer["removed"], answer["manual"]) == (None, [], [])
+
+
+# ---------------------------------------------------- how the letters are written
+
+NAME_BOX = covers.HIDING["black box"]
+
+
+def raw(stream, extra=None):
+    """A page 400 by 300 with this content. `extra` may change the document."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_font(fontname="helv")
+    page.insert_text((0, 0), " ")
+    doc.update_stream(page.get_contents()[0], stream.encode("latin-1"))
+    if extra:
+        extra(doc, page)
+    return doc.tobytes()
+
+
+def bar(y, left=50.0, right=200.0):
+    return f" 0 g {left} {y - 4} {right - left} 14 re f"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "14 TL 50 240 Td (Dear Ann) Tj (Mary Jones) ' (Best wishes) ' (Tom) '",
+        "14 TL 50 254 Td (Dear Ann) ' (Mary Jones) ' (Best wishes) '",
+        "50 240 TD (Dear Ann) Tj 0 -14 TD (Mary Jones) Tj T* (Best wishes) Tj",
+        "14 TL 50 240 Td (Dear Ann) Tj 1 .5 (Mary Jones) \" (Best wishes) '",
+        "50 240 Td 14 TL (Dear Ann) Tj T* [(Ma) 20 (ry ) -90 (Jones)] TJ T* [(Be) 9 (st)] TJ",
+        "14 TL 50 240 Td (Dear Ann) Tj 0 -14 Td <4d617279204a6f6e6573> Tj (Best \\(old\\)) '",
+    ],
+)
+def test_lines_stay_in_place_however_they_are_written(lines):
+    data = raw(f"BT /helv 12 Tf {lines} ET{bar(226)}")
+    fixed = check(data)
+    assert "Dear Ann" in text(fixed) and "Best" in text(fixed)
+    assert "Mary" not in text(fixed)
+
+
+def test_letters_of_a_font_made_of_drawings():
+    def type3(doc, page):
+        glyph, font = doc.get_new_xref(), doc.get_new_xref()
+        doc.update_object(glyph, "<<>>")
+        doc.update_stream(glyph, b"600 0 0 0 500 700 d1 0 0 500 700 re f")
+        codes = " ".join(f"/{c}" for c in "ABCDEF")
+        procs = " ".join(f"/{c} {glyph} 0 R" for c in "ABCDEF")
+        doc.update_object(
+            font,
+            "<</Type/Font/Subtype/Type3/FontBBox[0 0 600 700]/FontMatrix[.001 0 0 .001 0 0]"
+            f"/FirstChar 65/LastChar 70/Widths[600 600 600 600 600 600]/CharProcs<<{procs}>>"
+            f"/Encoding<</Type/Encoding/Differences[65 {codes}]>>/Resources<<>>>>",
+        )
+        kind, value = doc.xref_get_key(page.xref, "Resources")
+        owner = int(value.split()[0]) if kind == "xref" else page.xref
+        key = "Font/T3" if kind == "xref" else "Resources/Font/T3"
+        doc.xref_set_key(owner, key, f"{font} 0 R")
+
+    data = raw(
+        "BT /T3 20 Tf 50 240 Td (ABCDEF) Tj ET 0 0 1 rg 73.5 235 24 25 re f", type3
+    )
+    before, answer = fix(data)
+    assert [f["text"] for f in before["findings"]] == ["CD"]
+    assert answer["ok"]
+    assert text(answer["data"]).replace(" ", "") == "ABEF"
+    assert difference(data, answer["data"]) == 0
+
+
+def test_one_drawing_used_by_two_pages():
+    """The name is hidden on the first page only. The second one keeps it."""
+    source = pymupdf.open(
+        "pdf", raw("BT /helv 12 Tf 50 240 Td (Dear Mary Jones) Tj ET")
+    )
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page(width=400, height=300)
+    for page in doc:
+        page.show_pdf_page(page.rect, source, 0)
+    doc[0].draw_rect(pymupdf.Rect(78, 45, 200, 66), color=None, fill=(0, 0, 0))
+    data = doc.tobytes(garbage=4)
+    _, answer = fix(data)
+    assert answer["ok"]
+    assert (text(answer["data"]), text(answer["data"], 1)) == (
+        "Dear",
+        "Dear Mary Jones",
+    )
+    doc[1].draw_rect(pymupdf.Rect(78, 45, 200, 66), color=None, fill=(0, 0, 0))
+    check(doc.tobytes(garbage=4))
+
+
+def test_a_label_typed_on_the_box_stays():
+    label = f"1 g BT /helv 8 Tf {covers.LEFT + 5} 240 Td (REMOVED) Tj ET"
+    fixed = check(covers.build(f"{NAME_BOX} {label}"))
+    assert text(fixed) == "Dear , hello office REMOVED"
+
+
+def test_an_old_number_goes_and_the_new_one_at_the_same_place_stays():
+    data = raw(
+        "BT /helv 12 Tf 50 240 Td (Total 5) Tj ET 1 g 0 0 400 300 re f "
+        "0 g BT /helv 12 Tf 50 240 Td (Total 7) Tj ET"
+    )
+    # The covered word Total was painted again at the same place, so it is no secret
+    assert text(check(data)) == "Total Total 7"
+
+
+def test_a_name_painted_twice_to_look_bold_goes_twice():
+    twin = "BT /helv 12 Tf 50.3 240 Td (Dear John Smith, hello office) Tj ET"
+    assert "Smith" not in text(check(covers.build(NAME_BOX, before=twin)))
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 270])
+def test_turned_and_cropped_pages(rotation):
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    doc[0].set_cropbox(pymupdf.Rect(20, 20, 380, 280))
+    doc[0].set_rotation(rotation)
+    check(doc.tobytes())
+
+
+def test_vertical_japanese():
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    font = page.insert_font(fontname="japan")
+    page.insert_text((0, 0), " ")
+    doc.update_stream(
+        page.get_contents()[0],
+        b"BT /japan 14 Tf 200 250 Td <5c717530592a90ce> Tj ET 0 g 190 190 30 30 re f",
+    )
+    kind, value = doc.xref_get_key(font, "Encoding")
+    doc.xref_set_key(font, "Encoding", "/UniJIS-UTF16-V")
+    data = doc.tobytes()
+    before = scan(data)
+    assert before["hidden_words"], (kind, value, before)
+    _, answer = fix(data)
+    assert answer["ok"], answer
+
+
+# ------------------------------------------------- the same words in other places
+
+
+def tagged(content, *elements):
+    """A page whose text is described again for screen readers."""
+
+    def add(doc, page):
+        tree = doc.get_new_xref()
+        xrefs = [doc.get_new_xref() for _ in elements]
+        for xref, element in zip(xrefs, elements, strict=True):
+            element = element.replace("PAGE", f"{page.xref} 0 R")
+            for index, other in enumerate(xrefs):
+                element = element.replace(f"ELEMENT{index}", f"{other} 0 R")
+            doc.update_object(xref, f"<</Type/StructElem/P {tree} 0 R {element}>>")
+        doc.update_object(tree, f"<</Type/StructTreeRoot/K[{xrefs[0]} 0 R]>>")
+        doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"{tree} 0 R")
+
+    return raw(content, add)
+
+
+def test_the_text_kept_for_screen_readers_goes_too():
+    data = tagged(
+        "/Span <</MCID 0/ActualText (Mary Jones)>> BDC BT /helv 12 Tf 50 240 Td "
+        "(Mary Jones) Tj ET EMC /P <</MCID 1/ActualText (Hello)>> BDC BT /helv 12 Tf "
+        f"50 200 Td (Hello) Tj ET EMC{bar(240)}",
+        "/S/P/K[ELEMENT1 ELEMENT2]/Alt(A letter to Mary Jones)",
+        "/S/Span/Pg PAGE/K 0/ActualText(Mary Jones)/E<feff004d0061007200790020004a006f006e00650073>",
+        "/S/P/Pg PAGE/K 1/ActualText(Hello)",
+    )
+    fixed = check(data)
+    doc = pymupdf.open("pdf", fixed)
+    objects = [doc.xref_object(x, compressed=True) for x in range(1, doc.xref_length())]
+    assert any("/ActualText(Hello)" in o for o in objects), "other descriptions stay"
+
+
+def test_a_description_is_removed_even_if_the_letters_have_no_names():
+    """Pictures of letters with made up codes: only the description says what they are."""
+    data = tagged(
+        "/Span <</ActualText (Mary Jones)/MCID 0>> BDC BT /helv 12 Tf 50 240 Td "
+        f"(Xq7#b) Tj ET EMC{bar(240)}",
+        "/S/P/K[ELEMENT1]",
+        "/S/Span/Pg PAGE/K 0/ActualText(Mary Jones)",
+    )
+    _, answer = fix(data)
+    assert answer["ok"], answer
+    assert search(answer["data"], "Mary", "Jones") == []
+
+
+def test_a_form_field_under_a_box_loses_its_value():
+    def add(page):
+        for name, top, value in (("name", 100, "Mary Jones"), ("town", 150, "Leeds")):
+            field = pymupdf.Widget()
+            field.field_name, field.field_value = name, value
+            field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            field.rect = pymupdf.Rect(50, top, 200, top + 20)
+            page.add_widget(field)
+        annot = page.add_rect_annot(pymupdf.Rect(45, 95, 205, 125))
+        annot.set_colors(stroke=(0, 0, 0), fill=(0, 0, 0))
+        annot.update()
+
+    data = covers.build(annotate=add)
+    fixed = check(data)
+    fields = {
+        w.field_name: w.field_value for w in pymupdf.open("pdf", fixed)[0].widgets()
+    }
+    assert fields == {"name": "", "town": "Leeds"}
+
+
+def test_a_typed_comment_under_a_box_goes():
+    def add(page):
+        for top, words in ((100, "Mary Jones"), (150, "Looks good")):
+            page.add_freetext_annot(
+                pymupdf.Rect(50, top, 200, top + 20), words, fontsize=11
+            )
+        annot = page.add_rect_annot(pymupdf.Rect(45, 95, 205, 125))
+        annot.set_colors(stroke=(0, 0, 0), fill=(0, 0, 0))
+        annot.update()
+
+    assert "Looks good" in text(check(covers.build(annotate=add)))
+
+
+def test_bookmarks_notes_and_properties_do_not_keep_the_name():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    doc.set_toc([[1, "Letter to John Smith", 1], [1, "Office", 1]])
+    doc.set_metadata({"title": "john smith file", "author": "Ann Lee"})
+    doc.set_xml_metadata(
+        "<x:xmpmeta xmlns:x='adobe:ns:meta/'><t>John Smith</t></x:xmpmeta>"
+    )
+    doc[0].add_text_annot((300, 200), "Ask John Smith about this")
+    fixed = pymupdf.open("pdf", check(doc.tobytes()))
+    assert fixed.metadata["author"] == "Ann Lee"
+    assert "file" in fixed.metadata["title"]
+    titles = [title for _, title, _ in fixed.get_toc()]
+    assert titles[1] == "Office" and titles[0].startswith("Letter to")
+
+
+def test_a_name_that_can_be_read_elsewhere_may_stay_in_the_bookmarks():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    doc.new_page().insert_text((50, 60), "Signed by John Smith")
+    doc.set_toc([[1, "Letter to John Smith", 1]])
+    _, answer = fix(doc.tobytes())
+    assert answer["ok"]
+    assert pymupdf.open("pdf", answer["data"]).get_toc()[0][1] == "Letter to John Smith"
+
+
+def test_older_versions_in_the_file_are_dropped(tmp_path):
+    path = tmp_path / "a.pdf"
+    path.write_bytes(raw("BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET"))
+    doc = pymupdf.open(path)
+    doc[0].draw_rect(pymupdf.Rect(45, 45, 200, 66), color=None, fill=(0, 0, 0))
+    doc.saveIncr()
+    doc.close()
+    data = path.read_bytes()
+    assert data.count(b"%%EOF") == 2
+    check(data)
+
+
+def test_a_drawing_nobody_uses_does_not_keep_the_name():
+    """Left in the list of resources, so a normal clean up does not drop it."""
+
+    def add(doc, page):
+        form = doc.get_new_xref()
+        font = doc.get_page_fonts(0)[0][0]
+        doc.update_object(
+            form,
+            "<</Type/XObject/Subtype/Form/BBox[0 0 400 300]"
+            f"/Resources<</Font<</F {font} 0 R>>>>>>",
+        )
+        doc.update_stream(form, b"BT /F 12 Tf 9 9 Td [(Ma)3(ry Jo)3(nes)] TJ ET")
+        kind, value = doc.xref_get_key(page.xref, "Resources")
+        owner = int(value.split()[0]) if kind == "xref" else page.xref
+        key = "XObject" if kind == "xref" else "Resources/XObject"
+        doc.xref_set_key(owner, key, f"<</Old {form} 0 R>>")
+
+    check(raw(f"BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)}", add))
+
+
+# ------------------------------------------------------------- pictures and marks
+
+
+def photo(width=100, height=60):
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height))
+    for x in range(width):
+        for y in range(height):
+            pix.set_pixel(x, y, (x * 73 % 256, y * 51 % 256, 150))
+    return pix
+
+
+def picture_page(cover, later=None):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_image(
+        pymupdf.Rect(40, 30, 240, 150), pixmap=photo(), keep_proportion=False
+    )
+    page.insert_text((50, 60), "Mary Jones", fontsize=12, render_mode=3)
+    cover(page)
+    if later:
+        later(doc, page)
+    return doc.tobytes()
+
+
+SPOT = pymupdf.Rect(45, 46, 130, 66)
+
+
+@pytest.mark.parametrize(
+    "cover",
+    [
+        pytest.param(lambda p: p.add_redact_annot(SPOT), id="mark"),
+        pytest.param(lambda p: p.draw_rect(SPOT, color=None, fill=(0, 0, 0)), id="box"),
+    ],
+)
+def test_a_scan_under_the_box_does_not_keep_a_picture_of_the_name(cover):
+    data = picture_page(cover)
+    before, answer = fix(data)
+    assert answer["ok"], answer
+    doc = pymupdf.open("pdf", answer["data"])
+    (info,) = doc[0].get_image_info(xrefs=True)
+    left = pymupdf.Pixmap(doc, info["xref"])
+    old = photo()
+    assert (left.width, left.height) == (old.width, old.height)
+    inside = {left.pixel(x, y) for x in range(4, 43) for y in range(9, 17)}
+    assert len(inside) == 1, "the picture still shows what the box hides"
+    kept = [(x, y) for x in range(50, 100, 7) for y in range(0, 60, 5)]
+    assert all(
+        max(abs(a - b) for a, b in zip(left.pixel(*p), old.pixel(*p), strict=True)) < 12
+        for p in kept
+    )
+    allowed = [box for f in before["findings"] for box in f["cover"]]
+    assert difference(data, answer["data"], allowed) == 0
+
+
+def test_a_picture_used_on_another_page_is_not_changed_there():
+    def again(doc, page):
+        xref = page.get_images()[0][0]
+        doc.new_page(width=400, height=300).insert_image(
+            pymupdf.Rect(40, 30, 240, 150), xref=xref, keep_proportion=False
+        )
+
+    data = picture_page(lambda p: p.add_redact_annot(SPOT), again)
+    _, answer = fix(data)
+    assert answer["ok"]
+    a, b = (pymupdf.open("pdf", d)[1].get_pixmap() for d in (data, answer["data"]))
+    assert a.samples == b.samples
+
+
+def test_a_picture_that_covers_text_stays_as_it_is():
+    data = fx.photo_over_text()
+    fixed = check(data, include=["p1-1"])
+    assert difference(data, fixed) == 0
+
+
+def test_marks_of_other_people_stay_marks():
+    """One mark lies over a name. The other lies over a picture, and is still a mark
+    afterwards: neither carried out without a word nor lost."""
+
+    def marks(doc, page):
+        page.add_redact_annot(pymupdf.Rect(150, 100, 200, 140))
+
+    data = picture_page(lambda p: p.add_redact_annot(SPOT), marks)
+    _, answer = fix(data)
+    assert answer["ok"]
+    doc = pymupdf.open("pdf", answer["data"])
+    page = doc[0]
+    left = list(page.annots())
+    assert [a.type[1] for a in left] == ["Redact"]
+    assert tuple(left[0].rect) == (150, 100, 200, 140)
+    assert "marks_left" in answer["notes"]
+
+
+def test_a_mark_becomes_a_solid_box():
+    fixed = pymupdf.open("pdf", check(fx.redact_annotation()))
+    assert list(fixed[0].annots()) == []
+    middle = pymupdf.Point(150, 56)
+    assert any(middle in d["rect"] and d["fill"] for d in fixed[0].get_drawings())
+
+
+# ------------------------------------------------------------- what cannot be done
+
+
+def broken_leak():
+    """A leak on a page whose content stops making sense halfway."""
+    return raw(f"BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)} (((( << 1 2 [")
+
+
+def test_a_page_that_cannot_be_read_is_left_for_a_manual_fix():
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    doc.insert_pdf(pymupdf.open("pdf", broken_leak()))
+    before, answer = fix(doc.tobytes())
+    codes = {f["id"]: f["code"] for f in before["findings"]}
+    assert "unreadable" in codes.values(), codes
+    leaks = [f["id"] for f in before["findings"] if f["verdict"] == "leak"]
+    assert leaks == ["p1-1", "p2-1"]
+    assert (answer["removed"], answer["manual"], answer["ok"]) == (
+        ["p1-1"],
+        ["p2-1"],
+        False,
+    )
+    assert all(answer["checks"].values()), "true for everything in `removed`"
+    assert search(answer["data"], fx.SECRET) == []
+
+
+def test_a_field_shown_in_two_places_is_left_for_a_manual_fix():
+    """Its value cannot be emptied here without emptying it there."""
+
+    def add(page):
+        field = pymupdf.Widget()
+        field.field_name, field.field_value = "name", "Mary Jones"
+        field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        field.rect = pymupdf.Rect(50, 100, 200, 120)
+        page.add_widget(field)
+        annot = page.add_rect_annot(pymupdf.Rect(45, 95, 205, 125))
+        annot.set_colors(stroke=(0, 0, 0), fill=(0, 0, 0))
+        annot.update()
+
+    doc = pymupdf.open("pdf", covers.build(annotate=add))
+    first = next(iter(doc[0].widgets())).xref
+    parent, twin = doc.get_new_xref(), doc.get_new_xref()
+    doc.update_object(
+        parent, f"<</FT/Tx/T(name)/V(Mary Jones)/Kids[{first} 0 R {twin} 0 R]>>"
+    )
+    for key in ("FT", "T", "V"):
+        doc.xref_set_key(first, key, "null")
+    doc.xref_set_key(first, "Parent", f"{parent} 0 R")
+    doc.update_object(twin, doc.xref_object(first).replace("180 200 200", "20 200 40"))
+    _, answer = fix(doc.tobytes())
+    assert (answer["data"], answer["manual"], answer["ok"]) == (None, ["p1-1"], False)
+
+
+# ---------------------------------------------------- locked, signed, and very full
+
+
+def test_a_file_that_only_forbids_changes_can_be_fixed():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    data = doc.tobytes(
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        owner_pw="owner",
+        permissions=pymupdf.PDF_PERM_PRINT,
+    )
+    _, answer = fix(data)
+    assert answer["ok"]
+    fixed = pymupdf.open("pdf", answer["data"])
+    assert "Smith" not in fixed[0].get_text()
+    assert fixed.permissions == pymupdf.open("pdf", data).permissions
+
+
+def test_a_signature_is_reported_as_no_longer_valid():
+    def sign(doc, page):
+        value, field = doc.get_new_xref(), doc.get_new_xref()
+        doc.update_object(
+            value, "<</Type/Sig/Filter/Adobe.PPKLite/ByteRange[0 1 2 3]/Contents<00>>>"
+        )
+        doc.update_object(
+            field,
+            f"<</Type/Annot/Subtype/Widget/FT/Sig/T(s)/Rect[0 0 0 0]/V {value} 0 R>>",
+        )
+        doc.xref_set_key(page.xref, "Annots", f"[{field} 0 R]")
+        doc.xref_set_key(
+            doc.pdf_catalog(), "AcroForm", f"<</Fields[{field} 0 R]/SigFlags 3>>"
+        )
+
+    _, answer = fix(raw(f"BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)}", sign))
+    assert answer["ok"]
+    assert answer["notes"] == ["signature"]
+    assert fix(fx.fake_redacted())[1]["notes"] == []
+
+
+def test_the_cost_grows_with_the_page_and_not_faster():
+    def cost(count):
+        session = Session(covers.dense(count), **LIMITS)
+        session.scan_page(1)
+        started = time.process_time()
+        answer = session.fix([])
+        assert answer["ok"] and len(answer["removed"]) == count
+        return time.process_time() - started
+
+    small = min(cost(250) for _ in range(2))
+    assert cost(500) < 3 * small + 0.5

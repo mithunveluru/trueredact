@@ -8,7 +8,7 @@ import pymupdf
 
 from .core.detector import detect_page
 from .core.extractor import extract_page
-from .core.fixer import make_fixed_copy
+from .core.fixer import make_fixed_copy, readable_text
 from .core.loader import LoadError, load_bytes
 from .core.models import Finding, Verdict
 
@@ -39,6 +39,7 @@ class Session:
         self._data = bytes(data)
         self._pages: dict[int, dict] = {}
         self._found: dict[str, Finding] = {}
+        self._readable: dict[int, str] = {}
         self._saw_pictures = False
 
     def info(self) -> dict:
@@ -60,6 +61,7 @@ class Session:
             self._saw_pictures = self._saw_pictures or bool(content.images)
             found = [f for f in detect_page(content) if f.verdict is not Verdict.CLEAN]
             findings = [_finding_to_dict(f, loaded) for f in found]
+            self._readable[page] = readable_text(content, found)
         except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
             found = []
             findings = [_whole_page(page, "unreadable", f"{type(exc).__name__}: {exc}")]
@@ -113,7 +115,10 @@ class Session:
             for name in (f["id"] for f in self._pages[page]["findings"])
             if entries[name]["verdict"] == "leak" or name in chosen
         }
-        copy = make_fixed_copy(self._data, wanted)
+        damaged = {f["page"] for f in entries.values() if f["code"] == "unreadable"}
+        copy = make_fixed_copy(
+            self._data, wanted, list(self._readable.values()), damaged
+        )
         return {
             "ok": copy.data is not None and not copy.leak_left,
             "data": copy.data,
@@ -124,6 +129,7 @@ class Session:
                 "neighbours_kept": copy.neighbours_kept,
             },
             "manual": copy.manual,
+            "notes": copy.notes,
         }
 
     def render(self, page: int, width: int) -> bytes:

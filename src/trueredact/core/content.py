@@ -5,7 +5,8 @@ finished page, so a stream this module gets wrong ends as "needs a manual fix".
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 
 _TOKEN = re.compile(
     rb"(?P<gap>[\x00\t\n\f\r ]+|%[^\r\n]*)"
@@ -114,4 +115,112 @@ def explicit(data: bytes) -> bytes:
             out += [data[done:first], b" ", new, b" "]
             done = end
         operands = []
+    return b"".join([*out, data[done:]])
+
+
+def rewrite_strings(described: bytes, change: Callable[[str], str | None]) -> bytes:
+    """An object with some of its text values replaced. `change` gives the new text,
+    or None to leave a value alone."""
+    out: list[bytes] = []
+    done = 0
+    for kind, start, end in tokens(described):
+        if kind not in ("string", "hex"):
+            continue
+        new = change(decode_text(string_value(described[start:end])))
+        if new is not None:
+            out += [described[done:start], encode_text(new)]
+            done = end
+    return b"".join([*out, described[done:]])
+
+
+def decode_text(value: bytes) -> str:
+    """A text value as people read it: UTF-16 or UTF-8 if marked so, else bytes."""
+    if value[:2] == b"\xfe\xff":
+        return value[2:].decode("utf-16-be", "replace")
+    if value[:2] == b"\xff\xfe":
+        return value[2:].decode("utf-16-le", "replace")
+    if value[:3] == b"\xef\xbb\xbf":
+        return value[3:].decode("utf-8", "replace")
+    return value.decode("latin-1")
+
+
+def encode_text(text: str) -> bytes:
+    return b"<feff" + text.encode("utf-16-be", "replace").hex().encode() + b">"
+
+
+@dataclass(slots=True)
+class Marked:
+    """One marked stretch of content, like a word with its own description."""
+
+    stream: int
+    """Number of the stream object it is written in, 0 for the page itself."""
+    start: int
+    end: int
+    """Where its properties are."""
+    mcid: int | None
+    shown: bytearray = field(default_factory=bytearray)
+
+
+_MCID = re.compile(rb"/MCID\s+(\d+)")
+_DESCRIPTION = re.compile(rb"/ActualText\b")
+
+
+def marked_stretches(
+    data: bytes,
+    number: int,
+    form: Callable[[int, bytes], tuple[int, bytes] | None],
+    found: list[Marked] | None = None,
+    around: tuple[Marked, ...] = (),
+) -> list[Marked]:
+    """Every marked stretch in the order it is painted, with the codes it shows.
+
+    `form` gives the number and content of a drawing called by name in a stream.
+    """
+    found = [] if found is None else found
+    opened: list[Marked] = []
+    operands: list[Token] = []
+    for token in tokens(data):
+        kind, start, end = token
+        if kind != "word":
+            operands.append(token)
+            continue
+        word = data[start:end]
+        if word in (b"BMC", b"BDC"):
+            first = operands[1][1] if len(operands) > 1 else start
+            mcid = _MCID.search(data, first, start)
+            mark = Marked(number, first, start, int(mcid[1]) if mcid else None)
+            found.append(mark)
+            opened.append(mark)
+        elif word == b"EMC" and opened:
+            opened.pop()
+        elif word in (b"Tj", b"TJ", b"'", b'"'):
+            shown = b"".join(
+                string_value(data[a:b])
+                for kind, a, b in operands
+                if kind in ("string", "hex")
+            )
+            for mark in (*around, *opened):
+                mark.shown += shown
+        elif word == b"Do" and operands and len(around) < 200:
+            inner = form(number, data[operands[-1][1] + 1 : operands[-1][2]])
+            if inner is not None:
+                marked_stretches(inner[1], inner[0], form, found, (*around, *opened))
+        operands = []
+    return found
+
+
+def without_descriptions(data: bytes, marks: list[Marked]) -> bytes:
+    """The stream without the spoken text (ActualText) of these stretches."""
+    out: list[bytes] = []
+    done = 0
+    for mark in sorted(marks, key=lambda m: m.start):
+        key = _DESCRIPTION.search(data, mark.start, mark.end)
+        if key is None or key.start() < done:
+            continue
+        value = next(
+            (t for t in tokens(data[key.end() : mark.end]) if t[0] != "gap"), None
+        )
+        if value is not None:
+            out.append(data[done : key.start()])
+            done = key.end() + value[2]
     return b"".join([*out, data[done:]])

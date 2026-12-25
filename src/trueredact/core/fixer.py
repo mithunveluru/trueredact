@@ -11,6 +11,7 @@ opened again and compared with the original, glyph by glyph and pixel by pixel. 
 page that fails goes back to how it was and its findings are listed for a manual fix.
 """
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -18,11 +19,18 @@ from itertools import pairwise
 import pymupdf
 import pymupdf.mupdf as _mupdf
 
-from .content import explicit
+from .content import (
+    Marked,
+    encode_text,
+    explicit,
+    marked_stretches,
+    rewrite_strings,
+    without_descriptions,
+)
 from .detector import detect_page
-from .extractor import Glyph, extract_page, mark_areas, painted_glyphs
-from .geometry import BBox
-from .models import Finding, Verdict
+from .extractor import Glyph, extract_page, mark_areas, page_images, painted_glyphs
+from .geometry import BBox, intersect
+from .models import Finding, ImageBox, PageContent, Verdict
 
 _MAX_ROUNDS = 4
 _MAX_PIXELS = 4_000_000
@@ -51,6 +59,9 @@ class FixedCopy:
     text_gone: bool = False
     neighbours_kept: bool = False
     leak_left: bool = False
+    notes: list[str] = field(default_factory=list)
+    """signature: it is no longer valid. marks_left: removal marks without covered
+    text under them are still marks."""
 
 
 class _CannotFix(Exception):
@@ -88,7 +99,9 @@ class _Remover(_mupdf.PdfSanitizeFilterOptions2):
     def __init__(self, glyphs: list[Glyph], numbers: set[int], to_page) -> None:
         super().__init__()
         self.use_virtual_text_filter()
-        self._to_page = tuple(to_page)
+        self.to_page = tuple(to_page)
+        """Set anew for every form field and comment, which have their own space."""
+        self.taken: list[int] = []
         self.cells: dict[tuple[int, int], list[_Spot]] = defaultdict(list)
         self.spots: list[_Spot] = []
         near: dict[tuple[int, int], list[int]] = defaultdict(list)
@@ -122,7 +135,7 @@ class _Remover(_mupdf.PdfSanitizeFilterOptions2):
         return int(x // self._CELL), int(y // self._CELL)
 
     def text_filter(self, ctx, ucsbuf, ucslen, trm, ctm, bbox, tr, ca, CA) -> int:
-        a, b, c, d, e, f = self._to_page
+        a, b, c, d, e, f = self.to_page
         x = trm.e * ctm.a + trm.f * ctm.c + ctm.e
         y = trm.e * ctm.b + trm.f * ctm.d + ctm.f
         x, y = x * a + y * c + e, x * b + y * d + f
@@ -130,9 +143,12 @@ class _Remover(_mupdf.PdfSanitizeFilterOptions2):
             if abs(spot.x - x) <= spot.reach and abs(spot.y - y) <= spot.reach:
                 place = spot.seen
                 spot.seen += 1
-                if place < len(spot.remove):
-                    return int(spot.remove[place])
-                return int(all(spot.remove))
+                if place >= len(spot.remove):
+                    return int(all(spot.remove))
+                if spot.remove[place]:
+                    self.taken.append(spot.numbers[place])
+                    return 1
+                return 0
         return 0
 
     def unsure(self) -> set[int]:
@@ -177,12 +193,28 @@ def _prepare(doc: pymupdf.Document, page: pymupdf.Page) -> None:
             doc.update_stream(xref, after)
 
 
+def _to_page(page: pymupdf.Page) -> pymupdf.Matrix:
+    """From the numbers in the file to page space. PyMuPDF has a matrix for this, but
+    it is wrong on pages that are both cropped and turned."""
+    box, matrix = _mupdf.FzRect(), _mupdf.FzMatrix()
+    _mupdf.pdf_page_transform(pymupdf._as_pdf_page(page), box, matrix)
+    shown = pymupdf.Matrix(*(getattr(matrix, k) for k in "abcdef"))
+    return shown * page.derotation_matrix
+
+
 def _clean_page(
-    doc: pymupdf.Document, number: int, findings: dict[str, Finding]
-) -> set[int]:
-    """Take the findings out of one page. Returns the numbers of the glyphs."""
+    doc: pymupdf.Document,
+    number: int,
+    findings: dict[str, Finding],
+    kept: list[Finding],
+) -> tuple[set[int], list[BBox]]:
+    """Take the findings out of one page. `kept` are leaks that have to stay.
+
+    Returns the numbers of the glyphs, and the areas that may look different now.
+    """
     page = doc[number]
     glyphs = painted_glyphs(page)
+    pictures = [i for i in page_images(page) if not i.gradient]
     owner = {n: i for i, f in findings.items() for c in f.covered for n in c.glyphs}
     numbers: set[int] = set()
     for finding in findings.values():
@@ -190,42 +222,297 @@ def _clean_page(
             numbers |= _widen(glyphs, set(span.glyphs))
     _prepare(doc, page)
     page = doc.reload_page(page)
-    remover = _Remover(glyphs, numbers, page.transformation_matrix)
+    described = _descriptions(doc, page)
+    remover = _Remover(glyphs, numbers, _to_page(page))
     _mupdf.pdf_filter_page_contents(
         pymupdf._as_pdf_document(doc),
         pymupdf._as_pdf_page(page),
         _filter_options(remover),
     )
+    page = doc.reload_page(page)
+    _forget_descriptions(doc, page, described)
+    _clean_annotations(doc, page, glyphs, remover)
     unsure = remover.unsure()
     if unsure:
         raise _CannotFix({owner[n] for n in unsure if n in owner} or set(findings))
-    _finish_marks(doc, doc.reload_page(page), findings)
-    return numbers
+    page = doc.reload_page(page)
+    blank = [
+        area
+        for finding in findings.values()
+        for area in _hidden_picture_areas(finding, pictures)
+    ]
+    if blank:
+        page = _blank_pictures(doc, page, blank)
+    painted = _finish_marks(page, findings, kept)
+    _drop_links(doc, page, findings)
+    return numbers, blank + painted
+
+
+# ----------------------------------------------- the same words behind the letters
+
+
+_Described = tuple[list[Marked], dict[int, bytes]]
+
+
+def _descriptions(doc: pymupdf.Document, page: pymupdf.Page) -> _Described | None:
+    """The described stretches of a page. None if the file has no descriptions."""
+    streams = {0: page.read_contents()}
+
+    def form(owner: int, name: bytes) -> tuple[int, bytes] | None:
+        holder = owner or page.xref
+        while holder:
+            kind, value = doc.xref_get_key(
+                holder, f"Resources/XObject/{name.decode('latin-1')}"
+            )
+            if kind == "xref":
+                xref = int(value.split()[0])
+                if doc.xref_get_key(xref, "Subtype")[1] != "/Form":
+                    return None
+                streams[xref] = doc.xref_stream(xref) or b""
+                return xref, streams[xref]
+            up = doc.xref_get_key(holder, "Parent") if not owner else ("null", "")
+            holder = int(up[1].split()[0]) if up[0] == "xref" else 0
+        return None
+
+    if doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] == "null" and not any(
+        b"ActualText" in (doc.xref_stream(xref) or b"")
+        for xref in (*page.get_contents(), *(x[0] for x in page.get_xobjects()))
+    ):
+        return None
+    return marked_stretches(streams[0], 0, form), streams
+
+
+def _forget_descriptions(
+    doc: pymupdf.Document, page: pymupdf.Page, before: _Described | None
+) -> None:
+    """Remove what a screen reader would say for stretches that lost letters. MuPDF
+    leaves it in place, both next to the letters and in the document structure."""
+    if before is None:
+        return
+    after = _descriptions(doc, page)
+    if after is None:
+        return
+    marks, streams = after
+    if len(marks) == len(before[0]):
+        marks = [
+            new
+            for old, new in zip(before[0], marks, strict=True)
+            if old.shown != new.shown
+        ]
+    for number in {mark.stream for mark in marks}:
+        inside = [mark for mark in marks if mark.stream == number]
+        clean = without_descriptions(streams[number], inside)
+        if clean != streams[number]:
+            doc.update_stream(number or page.get_contents()[0], clean)
+            if not number:
+                doc.xref_set_key(page.xref, "Contents", f"{page.get_contents()[0]} 0 R")
+    changed = {mark.mcid for mark in marks if mark.mcid is not None}
+    for xref in range(1, doc.xref_length()) if changed else ():
+        if doc.xref_get_key(xref, "ActualText")[0] == "string" and changed & (
+            _described_marks(doc, xref, page.xref)
+        ):
+            doc.xref_set_key(xref, "ActualText", "null")
+
+
+_REFERENCE = re.compile(r"(\d+) 0 R")
+
+
+def _described_marks(
+    doc: pymupdf.Document, element: int, page: int, depth: int = 0
+) -> set[int]:
+    """Numbers of the marked stretches on a page that belong to a structure element."""
+    kind, kids = doc.xref_get_key(element, "K")
+    where = doc.xref_get_key(element, "Pg")
+    own = where[0] != "xref" or where[1].startswith(f"{page} ")
+    marks: set[int] = set()
+    for part in re.findall(r"<<.*?>>", kids):
+        there = re.search(r"/Pg (\d+) 0 R", part)
+        number = re.search(r"/MCID (\d+)", part)
+        if number and (int(there[1]) == page if there else own):
+            marks.add(int(number[1]))
+    kids = re.sub(r"<<.*?>>", " ", kids)
+    if own and kind in ("int", "array"):
+        marks |= {int(n) for n in re.findall(r"\d+", _REFERENCE.sub(" ", kids))}
+    number = doc.xref_get_key(element, "MCID")
+    if own and number[0] == "int":
+        marks.add(int(number[1]))
+    if depth < 50:
+        for kid in _REFERENCE.findall(kids):
+            marks |= _described_marks(doc, int(kid), page, depth + 1)
+    return marks
+
+
+# ------------------------------------------------------------ fields and comments
+
+_HIDDEN_FLAGS = 2 | 32
+
+
+def _clean_annotations(
+    doc: pymupdf.Document, page: pymupdf.Page, glyphs: list[Glyph], remover: _Remover
+) -> None:
+    """Letters drawn by a form field or a comment are not part of the page content.
+    The value behind them has to go as well, or a viewer would draw it again."""
+    to_page = _to_page(page)
+    items = [*page.annots(), *(w._annot for w in page.widgets())]
+    for annot in items:
+        waiting = [s for s in remover.spots if s.seen < len(s.remove)]
+        if not waiting:
+            return
+        area = annot.rect + (-2, -2, 2, 2)
+        if (
+            annot.flags & _HIDDEN_FLAGS
+            or annot.type[0] in (pymupdf.PDF_ANNOT_REDACT, pymupdf.PDF_ANNOT_POPUP)
+            or not any(pymupdf.Point(s.x, s.y) in area for s in waiting)
+        ):
+            continue
+        kind, value = doc.xref_get_key(annot.xref, "AP/N")
+        if kind != "xref" or not doc.xref_is_stream(int(value.split()[0])):
+            continue
+        drawing = int(value.split()[0])
+        plain = explicit(doc.xref_stream(drawing) or b"")
+        if plain != doc.xref_stream(drawing):
+            doc.update_stream(drawing, plain)
+        shown = _mupdf.pdf_annot_transform(annot.this)
+        remover.to_page = tuple(
+            pymupdf.Matrix(*(getattr(shown, k) for k in "abcdef")) * to_page
+        )
+        remover.taken = []
+        _mupdf.pdf_filter_annot_contents(
+            pymupdf._as_pdf_document(doc), annot.this, _filter_options(remover)
+        )
+        if remover.taken:
+            _forget_value(doc, annot.xref, [glyphs[n].text for n in remover.taken])
+
+
+def _forget_value(doc: pymupdf.Document, xref: int, letters: list[str]) -> None:
+    holder = xref
+    keys: tuple[str, ...] = ("Contents", "RC")
+    if doc.xref_get_key(xref, "Subtype")[1] == "/Widget":
+        keys = ("V", "DV", "RV", "I")
+        kinds = {doc.xref_get_key(xref, "FT")[1]}
+        while doc.xref_get_key(holder, "Parent")[0] == "xref":
+            holder = int(doc.xref_get_key(holder, "Parent")[1].split()[0])
+            kinds.add(doc.xref_get_key(holder, "FT")[1])
+            shared = len(_REFERENCE.findall(doc.xref_get_key(holder, "Kids")[1])) > 1
+            if doc.xref_get_key(holder, "V")[0] != "null":
+                if shared:
+                    raise _CannotFix(())
+                break
+        else:
+            holder = xref
+        if not kinds & {"/Tx", "/Ch"}:
+            raise _CannotFix(())
+    gone = [re.escape(x) for text in letters for x in text if not x.isspace()]
+    words = re.compile(r"\s*".join(gone))
+    for key in keys:
+        kind, value = doc.xref_get_key(holder, key)
+        if kind == "string":
+            left = words.sub("", value, count=1)
+            if left == value:
+                raise _CannotFix(())
+            doc.xref_set_key(holder, key, encode_text(left.strip()).decode())
+        elif kind != "null":
+            # A value of another kind, such as a list of chosen lines or a stream
+            doc.xref_set_key(holder, key, "null")
+
+
+def _drop_links(
+    doc: pymupdf.Document, page: pymupdf.Page, findings: dict[str, Finding]
+) -> None:
+    """A link under a cover still knows its address, often a name or an email."""
+    covers = [pymupdf.Rect(box) for f in findings.values() for box in f.covers]
+    for link in page.get_links():
+        area = link["from"]
+        if any(
+            abs(area & cover) >= 0.9 * abs(area) > 0
+            for cover in covers
+            if area.intersects(cover)
+        ):
+            page.delete_link(link)
+
+
+# ----------------------------------------------------------- pictures under a cover
+
+
+def _hidden_picture_areas(finding: Finding, pictures: list[ImageBox]) -> list[BBox]:
+    """Where a picture below the cover may show the same words, as every scan does."""
+    shape = finding.shape
+    marked = finding.code == "redact_mark"
+    if not marked and (
+        shape is None or any(c.paint_order > shape.paint_order for c in finding.covered)
+    ):
+        return []
+    if marked or (shape is not None and shape.region is None and not shape.clips):
+        areas = list(finding.covers)
+    else:
+        areas = [
+            (
+                x0 - (y1 - y0) / 3,
+                y0 - (y1 - y0) / 4,
+                x1 + (y1 - y0) / 3,
+                y1 + (y1 - y0) / 4,
+            )
+            for x0, y0, x1, y1 in (c.bbox for c in finding.covered)
+        ]
+    below = [
+        picture.bbox
+        for picture in pictures
+        if marked
+        or shape is None
+        or picture.paint_order is None
+        or picture.paint_order < shape.paint_order
+    ]
+    return [area for area in areas if any(intersect(area, box) for box in below)]
+
+
+def _blank_pictures(
+    doc: pymupdf.Document, page: pymupdf.Page, areas: list[BBox]
+) -> pymupdf.Page:
+    """Blank the pixels of all pictures in these areas, and nothing else."""
+    others = [a.xref for a in page.annots(types=[pymupdf.PDF_ANNOT_REDACT])]
+    for xref in others:
+        doc.xref_set_key(xref, "Subtype", "/Square")  # MuPDF carries out every mark
+    page = doc.reload_page(page)
+    for area in areas:
+        page.add_redact_annot(pymupdf.Rect(area), fill=False, cross_out=False)
+    page.apply_redactions(
+        images=_mupdf.PDF_REDACT_IMAGE_PIXELS,
+        graphics=_mupdf.PDF_REDACT_LINE_ART_NONE,
+        text=_mupdf.PDF_REDACT_TEXT_NONE,
+    )
+    for xref in others:
+        doc.xref_set_key(xref, "Subtype", "/Redact")
+    return doc.reload_page(page)
 
 
 # ------------------------------------------------------------------ removal marks
 
 
 def _finish_marks(
-    doc: pymupdf.Document, page: pymupdf.Page, findings: dict[str, Finding]
-) -> None:
+    page: pymupdf.Page, findings: dict[str, Finding], kept: list[Finding]
+) -> list[BBox]:
     """Turn the marks whose text is now gone into solid boxes. Others stay marks."""
     used = {box for f in findings.values() for box in f.covers}
-    boxes = []
+    open_boxes = {box for f in kept for box in f.covers}
+    boxes: list[tuple[BBox, tuple]] = []
     done = []
     for annot in page.annots(types=[pymupdf.PDF_ANNOT_REDACT]):
         areas = mark_areas(annot)
-        if used.intersection(areas):
-            color = annot.colors.get("fill") or (0.0, 0.0, 0.0)
-            boxes += [(area, color) for area in areas]
+        if not used.intersection(areas):
+            continue
+        color = tuple(annot.colors.get("fill") or (0.0, 0.0, 0.0))
+        if open_boxes.intersection(areas):
+            areas = [area for area in areas if area in used - open_boxes]
+        else:
             done.append(annot.xref)
+        boxes += [(area, color) for area in areas]
     for xref in done:
         page.delete_annot(page.load_annot(xref))
     if boxes:
-        to_pdf = ~page.transformation_matrix
+        to_file = ~_to_page(page)
         parts = []
         for area, color in boxes:
-            rect = pymupdf.Rect(area) * to_pdf
+            rect = pymupdf.Rect(area) * to_file
             paint = {1: "g", 3: "rg", 4: "k"}[len(color)]
             parts.append(
                 f"{' '.join(f'{c:.4f}' for c in color)} {paint} {rect.x0:.3f} "
@@ -234,6 +521,173 @@ def _finish_marks(
         pymupdf.TOOLS._insert_contents(
             page, ("q " + " ".join(parts) + " Q").encode(), True
         )
+    return [area for area, _ in boxes]
+
+
+# ------------------------------------------------------- the same words elsewhere
+
+_BLOCKS = "\u2588\u2588\u2588"
+_MIN_WEIGHT = 3
+_MAX_DRAWINGS = 5000
+
+
+def readable_text(content: PageContent, findings: list[Finding]) -> str:
+    """What a reader can see on a page: everything that no finding calls hidden."""
+    hidden = {n for f in findings for c in f.covered for n in c.glyphs}
+    letters = sorted(
+        (
+            x
+            for s in content.spans
+            for x in s.chars
+            if not hidden.intersection(x.glyphs)
+        ),
+        key=lambda x: x.order,
+    )
+    return "".join((" " if x.space_before else "") + x.text for x in letters)
+
+
+def _squash(text: str) -> str:
+    return "".join(text.split()).casefold()
+
+
+@dataclass(frozen=True, slots=True)
+class _Secret:
+    """Removed words that must not be found anywhere else in the file."""
+
+    letters: str
+
+    @classmethod
+    def of(cls, text: str) -> "_Secret | None":
+        """None for very short words, which would match everywhere."""
+        letters = _squash(text)
+        weight = sum(2 if ord(c) >= 0x2E80 else c.isalnum() for c in letters)
+        return cls(letters) if weight >= _MIN_WEIGHT else None
+
+    def pattern(self) -> re.Pattern[str]:
+        """Finds whole words, however they are spaced."""
+        first, last = self.letters[0], self.letters[-1]
+        before = r"(?<![^\W_])" if first.isalnum() and ord(first) < 0x2E80 else ""
+        after = r"(?![^\W_])" if last.isalnum() and ord(last) < 0x2E80 else ""
+        joined = r"\s*".join(map(re.escape, self.letters))
+        return re.compile(before + joined + after, re.IGNORECASE)
+
+
+def _found_in(secrets: list[_Secret], texts: list[str]) -> list[_Secret]:
+    """The secrets that appear in any of the texts. Quick for many secrets, because
+    a plain search over one long string rules out nearly all of them."""
+    everything = "\n".join(map(_squash, texts))
+    return [
+        secret
+        for secret in secrets
+        if secret.letters in everything and any(map(secret.pattern().search, texts))
+    ]
+
+
+def _secrets(findings, readable: list[str]) -> list[_Secret]:
+    """The removed words. Those that a reader can still see on some page are no
+    secret, so they may stay in a bookmark or the title."""
+    every = {s: None for f in findings for c in f.covered if (s := _Secret.of(c.text))}
+    seen = set(_found_in(list(every), readable))
+    return [secret for secret in every if secret not in seen]
+
+
+def _hide_elsewhere(
+    doc: pymupdf.Document, secrets: list[_Secret], change: bool
+) -> bool:
+    """Look for the words in every value and every readable stream: bookmarks, notes,
+    properties, field values, descriptions. True if any was found. With `change` they
+    are replaced by blocks. Attached files are not opened."""
+    if not secrets:
+        return False
+    values: dict[int, bytes] = {}
+    streams: dict[int, tuple[str, str]] = {}
+    texts: list[str] = []
+
+    def collect(text: str) -> None:
+        texts.append(text)
+
+    for xref in range(1, doc.xref_length()):
+        described = doc.xref_object(xref, compressed=True, ascii=True)
+        if "(" in described or re.search(r"(?<!<)<[^<]", described):
+            count = len(texts)
+            raw = described.encode("latin-1", "replace")
+            rewrite_strings(raw, collect)
+            if len(texts) > count:
+                values[xref] = raw
+        if doc.xref_is_stream(xref) and _may_hold_words(described):
+            stream = doc.xref_stream(xref) or b""
+            for code in ("utf-8", "utf-16"):
+                try:
+                    texts.append(stream.decode(code))
+                except UnicodeDecodeError:
+                    continue
+                streams[xref] = (code, texts[-1])
+                break
+    patterns = [secret.pattern() for secret in _found_in(secrets, texts)]
+    if not patterns:
+        return False
+
+    def new_text(text: str) -> str | None:
+        new = text
+        for pattern in patterns:
+            new = pattern.sub(_BLOCKS, new)
+        return None if new == text else new
+
+    for xref, raw in values.items() if change else ():
+        clean = rewrite_strings(raw, new_text)
+        if clean != raw:
+            doc.update_object(xref, clean.decode("latin-1"))
+    for xref, (code, text) in streams.items() if change else ():
+        clean_text = new_text(text)
+        if clean_text is not None:
+            doc.update_stream(xref, clean_text.encode(code))
+    return True
+
+
+def _may_hold_words(described: str) -> bool:
+    """Leaves out pictures, fonts, attached files, and drawings, which are painted
+    and read by MuPDF instead."""
+    return not re.search(
+        r"/Subtype/(Image|Form|Type1C|CIDFontType0C|OpenType)|/Length1 |/EmbeddedFile"
+        r"|/PatternType|/FunctionType|/ShadingType|/Type/(ObjStm|XRef)",
+        described,
+    )
+
+
+def _unpainted_drawings(
+    data: bytes, secrets: list[_Secret], painted: list[str]
+) -> set[int]:
+    """Drawings that hold the words although no page shows them. Each one is painted
+    on a page of its own in a throwaway copy, so glyph codes are read by the font."""
+    known = set(_found_in(secrets, painted))
+    wanted = [secret for secret in secrets if secret not in known]
+    if not wanted:
+        return set()
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        forms = [
+            x
+            for x in range(1, doc.xref_length())
+            if doc.xref_is_stream(x) and doc.xref_get_key(x, "Subtype")[1] == "/Form"
+        ]
+        if len(forms) > _MAX_DRAWINGS:
+            raise _CannotFix(())
+        _show_all_layers(doc)
+        found = set()
+        contents = doc.get_new_xref()
+        doc.update_object(contents, "<<>>")
+        doc.update_stream(contents, b"/X Do")
+        page = doc.new_page()
+        doc.xref_set_key(page.xref, "Contents", f"{contents} 0 R")
+        for xref in forms:
+            doc.xref_set_key(page.xref, "Resources", f"<</XObject<</X {xref} 0 R>>>>")
+            page = doc.reload_page(page)
+            text = "".join(glyph.text for glyph in painted_glyphs(page))
+            if _found_in(wanted, [text]):
+                found.add(xref)
+        return found
+    finally:
+        doc.close()
 
 
 # ------------------------------------------------------------- is it really right
@@ -289,57 +743,80 @@ def _same_picture(
     return True
 
 
-def _allowed(findings, glyphs: list[Glyph], removed: set[int]) -> list[BBox]:
-    """Where the page may look different: under the removed letters, and on a mark."""
-    boxes = [glyphs[n].box for n in removed]
-    for finding in findings:
-        boxes += [span.bbox for span in finding.covered]
-        if finding.code == "redact_mark":
-            boxes += finding.covers
-    return boxes
+@dataclass(slots=True)
+class _Job:
+    """What stays the same over all rounds."""
+
+    data: bytes
+    wanted: dict[str, Finding]
+    readable: list[str]
 
 
-def _attempt(
-    data: bytes, wanted: dict[str, Finding], manual: dict[str, Finding]
-) -> FixedCopy:
-    """Remove everything in `wanted`, or raise _CannotFix with what to leave out."""
+def _write(job: _Job, todo: dict[str, Finding], manual: dict[str, Finding]):
+    """The new file, and for each changed page the glyphs taken out and the areas
+    that may look different."""
     pages: dict[int, dict[str, Finding]] = defaultdict(dict)
-    for name, finding in wanted.items():
+    for name, finding in todo.items():
         pages[finding.page_number - 1][name] = finding
     failed: set[str] = set()
-    removed: dict[int, set[int]] = {}
-    doc = pymupdf.open(stream=data, filetype="pdf")
+    changed: dict[int, tuple[set[int], list[BBox]]] = {}
+    doc = pymupdf.open(stream=job.data, filetype="pdf")
     try:
         for number, findings in pages.items():
+            kept = [f for f in manual.values() if f.page_number == number + 1]
             try:
-                removed[number] = _clean_page(doc, number, findings)
+                changed[number] = _clean_page(doc, number, findings, kept)
             except _CannotFix as problem:
-                failed |= problem.ids
+                failed |= problem.ids or set(findings)
             except Exception:  # noqa: BLE001 - any failure means: not this way
                 failed |= set(findings)
         if failed:
             raise _CannotFix(failed)
-        new = doc.tobytes(**_SAVE)
+        _hide_elsewhere(doc, _secrets(todo.values(), job.readable), change=True)
+        return doc.tobytes(**_SAVE), changed
     finally:
         doc.close()
 
-    before = pymupdf.open(stream=data, filetype="pdf")
+
+def _empty_drawings(data: bytes, drawings: set[int]) -> bytes:
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        for xref in drawings:
+            doc.update_stream(xref, b" ")
+        return doc.tobytes(**_SAVE)
+    finally:
+        doc.close()
+
+
+def _attempt(
+    job: _Job, todo: dict[str, Finding], manual: dict[str, Finding]
+) -> FixedCopy:
+    """Remove everything in `todo`, or raise _CannotFix with what to leave out."""
+    new, changed = _write(job, todo, manual)
+    secrets = _secrets(todo.values(), job.readable)
+    copy = FixedCopy(
+        new, list(todo), [n for n in job.wanted if n in manual], True, True, True
+    )
+    failed: set[str] = set()
+    painted: list[str] = []
+    before = pymupdf.open(stream=job.data, filetype="pdf")
     after = pymupdf.open(stream=new, filetype="pdf")
     try:
-        copy = FixedCopy(new, list(wanted), list(manual), True, True, True)
+        marks_left = False
         for number in range(before.page_count):
-            findings = pages.get(number, {})
-            old = painted_glyphs(before[number])
-            gone = removed.get(number, set())
-            if not _same_letters(old, gone, painted_glyphs(after[number])) or (
-                findings
-                and not _same_picture(
-                    before[number],
-                    after[number],
-                    _allowed(findings.values(), old, gone),
-                )
+            gone, areas = changed.get(number, (set(), []))
+            old, now = painted_glyphs(before[number]), painted_glyphs(after[number])
+            painted.append("".join(glyph.text for glyph in now))
+            allowed = areas + [old[n].box for n in gone]
+            for finding in todo.values():
+                if finding.page_number == number + 1:
+                    allowed += [span.bbox for span in finding.covered]
+            if not _same_letters(old, gone, now) or (
+                number in changed
+                and not _same_picture(before[number], after[number], allowed)
             ):
-                failed |= set(findings) or set(wanted)
+                here = {n for n, f in todo.items() if f.page_number == number + 1}
+                failed |= here or set(todo)
                 continue
             known = {
                 span.text
@@ -347,34 +824,73 @@ def _attempt(
                 if f.page_number == number + 1
                 for span in f.covered
             }
-            for finding in detect_page(extract_page(after[number], number + 1)):
+            content = extract_page(after[number], number + 1)
+            marks_left = marks_left or bool(content.redactions)
+            for finding in detect_page(content):
                 if finding.verdict is Verdict.FAKE_REDACTION:
                     copy.leak_left = True
                     if not all(span.text in known for span in finding.covered):
                         copy.rescan = False
         if failed:
             raise _CannotFix(failed)
-        return copy
+        if marks_left:
+            copy.notes.append("marks_left")
+        if _is_signed(after):
+            copy.notes.append("signature")
+        copy.text_gone = not _hide_elsewhere(after, secrets, change=False)
     finally:
         before.close()
         after.close()
+    drawings = _unpainted_drawings(new, secrets, painted)
+    if drawings:
+        copy.data = _empty_drawings(new, drawings)
+        copy.text_gone = copy.text_gone and not _unpainted_drawings(
+            copy.data, secrets, painted
+        )
+    return copy
 
 
-def make_fixed_copy(data: bytes, wanted: dict[str, Finding]) -> FixedCopy:
-    """Remove the wanted findings from a copy of the file. The original is not used
-    again and never written to."""
-    manual = {name: f for name, f in wanted.items() if not f.covered}
+def _is_signed(doc: pymupdf.Document) -> bool:
+    """The signature stays in the file, but it is for the original. Any viewer will
+    say that the document was changed after signing, and that is the truth."""
+    return any(
+        doc.xref_get_key(x, "FT")[1] == "/Sig" and doc.xref_get_key(x, "V")[0] != "null"
+        for x in range(1, doc.xref_length())
+    )
+
+
+def _show_all_layers(doc: pymupdf.Document) -> None:
+    """Only while this document is open. Nothing is written to the file."""
+    pdf = pymupdf._as_pdf_document(doc)
+    for layer in range(_mupdf.pdf_count_layers(pdf)):
+        _mupdf.pdf_enable_layer(pdf, layer, 1)
+
+
+def make_fixed_copy(
+    data: bytes, wanted: dict[str, Finding], readable: list[str], damaged: set[int]
+) -> FixedCopy:
+    """Remove the wanted findings from a copy of the file. The original is only read.
+
+    `readable` is what can be seen on each page. Pages in `damaged` could not be read
+    to the end, so writing them again would lose what comes after the damage.
+    """
+    job = _Job(data, wanted, readable)
+    manual = {
+        name: f
+        for name, f in wanted.items()
+        if not f.covered or f.page_number in damaged
+    }
     for _ in range(_MAX_ROUNDS):
         todo = {name: f for name, f in wanted.items() if name not in manual}
         if not todo:
             break
         try:
-            copy = _attempt(data, todo, manual)
+            copy = _attempt(job, todo, manual)
         except _CannotFix as problem:
-            manual |= {name: wanted[name] for name in problem.ids}
+            manual |= {name: wanted[name] for name in problem.ids or todo}
             continue
         if not (copy.rescan and copy.text_gone and copy.neighbours_kept):
             copy.data = None
             copy.removed = []
         return copy
-    return FixedCopy(manual=[name for name in wanted])
+    return FixedCopy(manual=list(wanted), leak_left=bool(wanted))

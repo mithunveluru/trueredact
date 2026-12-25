@@ -707,6 +707,10 @@ def _images(page: pymupdf.Page, operations) -> list[ImageBox]:
     ]
 
 
+def page_images(page: pymupdf.Page) -> list[ImageBox]:
+    return _images(page, page.get_bboxlog())
+
+
 def _redactions(page: pymupdf.Page):
     """Bboxes of `/Redact` annotations still on the page.
 
