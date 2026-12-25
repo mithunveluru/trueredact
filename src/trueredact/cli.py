@@ -108,7 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ui = sub.add_parser(
-        "ui", help="open a drag-and-drop window for checking files without the terminal"
+        "ui",
+        help="open the window for checking and fixing files, on this computer only",
     )
     # Checked in _run_ui, for one plain sentence instead of a usage dump
     ui.add_argument(
@@ -258,6 +259,13 @@ def _write_report(label: str, write: Callable[[], None], path: str) -> list[str]
     return []
 
 
+_NO_WINDOW = """error: the files of the window are not part of this installation
+They are in every release: https://github.com/mithunveluru/trueredact/releases
+From a source checkout, build them with Node 22.12 or newer:
+  cd web && npm ci && node scripts/build-local.mjs
+The commands trueredact scan and trueredact fix work without them."""
+
+
 def _run_ui(args: argparse.Namespace) -> int:
     # Imported here so scan does not load the server
     from . import web
@@ -270,8 +278,13 @@ def _run_ui(args: argparse.Namespace) -> int:
             error=True,
         )
         return EXIT_ERROR
+    app = web.find_app()
+    if app is None:
+        _say(_NO_WINDOW, error=True)
+        return EXIT_ERROR
     try:
         return web.serve(
+            app=app,
             port=port,
             open_browser=not args.no_browser,
             max_pages=args.max_pages,

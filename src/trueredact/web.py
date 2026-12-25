@@ -1,250 +1,247 @@
-"""Local drag-and-drop UI for people who do not use a terminal.
+"""The window behind `trueredact ui`: the web app with the engine of this computer.
 
 Binds to the loopback interface only and makes no outbound calls: the document
-being audited never leaves the machine. See DECISIONS.md for why a socket exists
-at all, given the rest of the tool has none.
+being checked never leaves the machine. Built on `http.server`, because a few fixed
+calls do not justify a second dependency.
 
-Deliberately built on `http.server` rather than a web framework. One page and one
-endpoint do not justify a dependency, and keeping the runtime requirements at
-exactly one library is worth more here than routing sugar.
+Each open tab has its own file, and each file has its own engine process. MuPDF can
+be neither interrupted nor called from two threads, so stopping the process is what
+makes a cancel immediate. It also gives the memory back and keeps a crash on a
+hostile file away from the window.
 """
 
+import itertools
 import json
+import multiprocessing
 import secrets
-import tempfile
+import select
+import signal
+import socket
+import sys
 import threading
-import urllib.parse
+import time
 import webbrowser
-from http import HTTPStatus
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from .cli import build_report
-from .core import report_html
-from .core.loader import DEFAULT_MAX_FILE_SIZE_MB, DEFAULT_MAX_PAGES, LoadError, load
-from .core.models import ScanReport, Verdict
+import pymupdf
 
-_MAX_UPLOAD_MB = DEFAULT_MAX_FILE_SIZE_MB
+from .core.loader import DEFAULT_MAX_FILE_SIZE_MB, DEFAULT_MAX_PAGES
+from .session import EngineError, Session
 
+JUST_OPENED = 1.0
+"""Seconds in which a cancel is taken as meant for the file before. When a second file
+is dropped, the app sends a cancel and the new file at once, and browsers do not keep
+that order. A check that is really given up is noticed because its connection closes."""
 
-def plain_summary(report: ScanReport) -> dict:
-    """Translate a report into the plain-English shape the page renders.
+MAX_OPEN_FILES = 4
+"""Each one holds a process with the file in memory. The oldest makes room."""
 
-    The forensic vocabulary the CLI uses — paint order, coverage ratio, opacity —
-    is exactly what a non-technical reader cannot act on. What they need is
-    whether to send the file, and what is exposed if they do.
-    """
-    leaks = report.of_verdict(Verdict.FAKE_REDACTION)
-    unsure = report.of_verdict(Verdict.UNCERTAIN)
+_MAX_LIST_BYTES = 1024 * 1024
+"""Room for about 100,000 places to include in a fixed copy."""
 
-    if leaks:
-        pages = sorted({f.page_number for f in leaks})
-        page_list = ", ".join(str(p) for p in pages)
-        return {
-            "status": "leak",
-            "headline": "Not safe to send",
-            # A /Redact mark paints nothing so name no shape
-            "detail": (
-                f"Text that was meant to be removed from page {page_list} is still "
-                "in the file. Anyone who opens it can copy the text straight out."
-            ),
-            "hidden": [f.recovered_text for f in leaks if f.recovered_text],
-            "pages": pages,
-        }
+_PACKAGE = Path(__file__).resolve().parent
 
-    if unsure:
-        pages = sorted({f.page_number for f in unsure})
-        return {
-            "status": "unknown",
-            "headline": "Could not fully check this file",
-            "detail": (
-                f"Page {', '.join(str(p) for p in pages)} could not be read — usually "
-                "a scan or photo rather than real text. Check those pages yourself."
-            ),
-            "hidden": [],
-            "pages": pages,
-        }
+_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".svg": "image/svg+xml",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+"""Fixed here, because Windows takes them from the registry, where .js can be wrong."""
 
-    return {
-        "status": "clean",
-        "headline": "Nothing hidden found",
-        "detail": (
-            "No hidden text was found in what was checked. Not checked: text inside "
-            "pictures, attached files, and names that were never covered. This is not "
-            "a guarantee."
-        ),
-        "hidden": [],
-        "pages": [],
-    }
+_POLICY = (
+    "default-src 'none'; script-src 'self'; connect-src 'self'; "
+    "img-src 'self' blob:; style-src 'self'; font-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+
+_WRONG_ADDRESS = (
+    "This is the TrueRedact window, but the address is not complete.\n"
+    "Open the full address that trueredact ui printed, or start it again.\n"
+)
 
 
-def scan_bytes(
-    data: bytes, *, max_pages: int, max_file_size_mb: int
-) -> tuple[dict, str]:
-    """Scan uploaded bytes, returning the plain summary and the full HTML report.
+def find_app() -> Path | None:
+    """The built web app: in a source checkout its own build, else the one that came
+    with the package."""
+    checkout = _PACKAGE.parents[1]
+    folders = [_PACKAGE / "app"]
+    if (checkout / "pyproject.toml").is_file():
+        folders.insert(0, checkout / "web" / "dist")
+    return next((f for f in folders if (f / "index.html").is_file()), None)
 
-    The upload is written to a private temporary file rather than kept in memory
-    or written anywhere predictable: the loader works on paths, and the client's
-    filename is never used to build one.
-    """
-    with tempfile.TemporaryDirectory(prefix="trueredact-") as tmp:
-        path = Path(tmp) / "upload.pdf"
-        path.write_bytes(data)
-        doc = load(path, max_pages=max_pages, max_file_size_mb=max_file_size_mb)
+
+# ------------------------------------------------------------------ the engine
+
+
+class Stopped(Exception):
+    """The file was closed, by a cancel or by a newer file."""
+
+
+def _run_engine(link) -> None:
+    """Body of the engine process: answers one call at a time until the window goes."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C is for the window
+    pymupdf.TOOLS.mupdf_display_warnings(False)
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    open_files: dict[str, Session] = {}
+    limits: dict[str, int] = {}
+    data = None
+    while True:
         try:
-            report = build_report(doc, "uploaded file")
-            return plain_summary(report), report_html.render(report, doc)
-        finally:
-            doc.close()
+            name, args = link.recv()
+        except EOFError:
+            return
+        answer: object = None
+        try:
+            if name == "open":
+                limits = {"max_pages": args[1], "max_bytes": args[2]}
+                open_files["original"] = Session(args[0], **limits)
+                answer = open_files["original"].info()
+            elif name == "scan":
+                answer = open_files["original"].scan_page(args[0])
+            elif name == "result":
+                answer = open_files["original"].result()
+            elif name == "render":
+                answer = open_files[args[0]].render(args[1], args[2])
+            elif name == "fix":
+                report = open_files["original"].fix(args[0])
+                data = report.pop("data")
+                open_files.pop("fixed", None)
+                if data is not None:
+                    open_files["fixed"] = Session(data, **limits)
+                answer = report
+            elif name == "fixed":
+                if data is None:
+                    raise ValueError("there is no fixed copy")
+                answer = data
+        except EngineError as exc:
+            link.send((exc.code, None))
+        except Exception:  # noqa: BLE001 - the window has its own words for it
+            link.send(("crashed", None))
+        else:
+            link.send(("", answer))
 
 
-_PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TrueRedact</title>
-<style>
-:root{--bg:#f6f7f9;--card:#fff;--ink:#1a1d21;--muted:#5c6570;--line:#d8dce1;
-      --leak:#c0261c;--warn:#9a6700;--ok:#1a7f37;--accent:#2d6cdf}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-     background:var(--bg);color:var(--ink);padding:2rem 1rem;
-     font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-main{width:100%;max-width:38rem}
-h1{font-size:1.5rem;margin:0 0 .25rem;text-align:center}
-.tag{color:var(--muted);text-align:center;margin:0 0 1.75rem;font-size:.95rem}
-#drop{background:var(--card);border:2px dashed var(--line);border-radius:12px;
-      padding:3rem 1.5rem;text-align:center;cursor:pointer;transition:.15s}
-#drop:hover,#drop:focus-visible{border-color:var(--accent);background:#fbfcff}
-#drop.over{border-color:var(--accent);background:#eef4ff}
-#drop:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-#drop b{display:block;font-size:1.1rem;margin-bottom:.35rem}
-#drop span{color:var(--muted);font-size:.9rem}
-input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-.note{color:var(--muted);font-size:.85rem;text-align:center;margin-top:1rem}
-.card{background:var(--card);border:1px solid var(--line);border-left-width:6px;
-      border-radius:10px;padding:1.5rem;margin-top:1.5rem}
-.card.leak{border-left-color:var(--leak)}
-.card.unknown{border-left-color:var(--warn)}
-.card.clean{border-left-color:var(--ok)}
-.card.error{border-left-color:var(--muted)}
-.card h2{margin:0 0 .5rem;font-size:1.2rem}
-.card.leak h2{color:var(--leak)}
-.card.unknown h2{color:var(--warn)}
-.card.clean h2{color:var(--ok)}
-.card p{margin:0 0 1rem;color:var(--muted)}
-.exposed{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.95rem;
-         background:#fdecea;border-radius:6px;padding:.7rem .9rem;margin:0 0 .6rem;
-         color:var(--ink);white-space:pre-wrap;word-break:break-word}
-.actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.25rem}
-button{font:inherit;font-size:.92rem;padding:.55rem 1rem;border-radius:7px;
-       border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-button.link{background:none;border:none;color:var(--muted);text-decoration:underline;
-            padding:.35rem;font-size:.85rem;cursor:pointer}
-button.link:hover{color:var(--ink)}
-.filename{font-size:.85rem;color:var(--muted);margin:0 0 .75rem;word-break:break-all}
-[hidden]{display:none !important}
-</style></head><body>
-<main>
-  <h1>TrueRedact</h1>
-  <p class="tag">Check whether a PDF still contains text hidden under a black box.</p>
+class _Engine:
+    """One engine process, with one file."""
 
-  <div id="drop" role="button" tabindex="0" aria-describedby="privacy">
-    <b>Drop a PDF here</b>
-    <span>or press Enter to choose one</span>
-  </div>
-  <input type="file" id="file" accept="application/pdf,.pdf">
-  <p class="note" id="privacy">Nothing is uploaded. The file is checked on this
-     computer and never sent anywhere.</p>
+    def __init__(self) -> None:
+        context = multiprocessing.get_context("spawn")
+        self._link, theirs = context.Pipe()
+        self._turn = threading.Lock()
+        self.process = context.Process(target=_run_engine, args=(theirs,), daemon=True)
+        self.process.start()
+        theirs.close()  # so that its end is noticed
 
-  <div id="result" role="status" aria-live="polite"></div>
+    def ask(self, given_up: Callable[[], bool], name: str, *args):
+        """Raises EOFError or OSError when the process is gone, Stopped when nobody
+        waits for the answer any more."""
+        with self._turn:
+            self._link.send((name, args))
+            while not self._link.poll(0.1):
+                if given_up():
+                    raise Stopped
+            problem, answer = self._link.recv()
+        if problem:
+            raise EngineError(problem)
+        return answer
 
-  <p class="note"><button id="quit" class="link">Quit TrueRedact</button></p>
-</main>
-<script>
-const TOKEN = new URLSearchParams(location.search).get("t") || "";
-const drop = document.getElementById("drop");
-const input = document.getElementById("file");
-const result = document.getElementById("result");
-let reportHtml = null, currentName = "report";
+    def stop(self) -> None:
+        self.process.kill()
+        self.process.join(timeout=5)
 
-const esc = s => { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; };
 
-function show(kind, headline, detail, hidden, name, withReport) {
-  reportHtml = withReport ? reportHtml : null;
-  result.innerHTML =
-    '<div class="card ' + kind + '">' +
-    (name ? '<p class="filename">' + esc(name) + "</p>" : "") +
-    "<h2>" + esc(headline) + "</h2>" +
-    "<p>" + esc(detail) + "</p>" +
-    hidden.map(t => '<div class="exposed">' + esc(t) + "</div>").join("") +
-    (withReport
-      ? '<div class="actions">' +
-        '<button class="primary" id="view">View the page</button>' +
-        '<button id="save">Save full report</button></div>'
-      : "") +
-    "</div>";
-  if (withReport) {
-    document.getElementById("view").onclick = () => openReport(false);
-    document.getElementById("save").onclick = () => openReport(true);
-  }
-}
+class Desk:
+    """The file of one open tab. The newest file wins, whatever the order in which the
+    threads get to run."""
 
-function openReport(download) {
-  if (!reportHtml) return;
-  const url = URL.createObjectURL(new Blob([reportHtml], { type: "text/html" }));
-  if (download) {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = currentName.replace(/\\.pdf$/i, "") + "-report.html";
-    a.click();
-  } else {
-    window.open(url, "_blank");
-  }
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
+    def __init__(self) -> None:
+        self.engine: _Engine | None = None
+        self._newest = -1
+        self._opened_at = 0.0
+        self._guard = threading.Lock()
 
-async function scan(file) {
-  if (!file) return;
-  currentName = file.name || "report";
-  show("", "Checking\\u2026", file.name || "", [], "", false);
-  try {
-    const res = await fetch("/scan?t=" + encodeURIComponent(TOKEN), {
-      method: "POST", body: file,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      show("error", "Could not check this file", data.error || "Unknown problem.", [], file.name, false);
-      return;
-    }
-    reportHtml = data.report_html;
-    show(data.status, data.headline, data.detail, data.hidden || [], file.name, true);
-  } catch (e) {
-    show("error", "Could not check this file", String(e), [], file.name, false);
-  }
-}
+    def open(self, number: int, given_up: Callable[[], bool], *args) -> dict:
+        self._replace(number)
+        engine = _Engine()
+        with self._guard:
+            current = number == self._newest
+            if current:
+                self.engine = engine
+        if not current:
+            engine.stop()
+            raise Stopped
+        try:
+            return self._ask(engine, given_up, "open", *args)
+        except EngineError:
+            self._drop(engine)
+            raise
 
-document.getElementById("quit").onclick = async () => {
-  try { await fetch("/quit?t=" + encodeURIComponent(TOKEN), { method: "POST" }); } catch (e) {}
-  document.body.innerHTML =
-    '<main><h1>TrueRedact</h1>' +
-    '<p class="tag">Stopped. You can close this tab.</p></main>';
-};
+    def ask(self, name: str, *args, given_up: Callable[[], bool] = lambda: False):
+        engine = self.engine
+        if engine is None:
+            raise Stopped
+        return self._ask(engine, given_up, name, *args)
 
-drop.onclick = () => input.click();
-drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } };
-input.onchange = () => scan(input.files[0]);
-["dragenter", "dragover"].forEach(t =>
-  drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
-["dragleave", "drop"].forEach(t =>
-  drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
-drop.addEventListener("drop", e => scan(e.dataTransfer.files[0]));
-</script></body></html>
-"""
+    def cancel(self) -> None:
+        if time.monotonic() - self._opened_at > JUST_OPENED:
+            self.close()
+
+    def close(self) -> None:
+        """Stop what is running and forget the file."""
+        engine = self.engine
+        if engine is not None:
+            self._drop(engine)
+
+    def _replace(self, number: int) -> None:
+        with self._guard:
+            if number < self._newest:
+                raise Stopped
+            self._newest = number
+            self._opened_at = time.monotonic()
+            engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.stop()
+
+    def _ask(self, engine: _Engine, given_up: Callable[[], bool], name: str, *args):
+        try:
+            return engine.ask(given_up, name, *args)
+        except Stopped:
+            self._drop(engine)
+            raise
+        except (EOFError, OSError) as exc:
+            if self._drop(engine):
+                raise ChildProcessError("the engine crashed") from exc
+            raise Stopped from exc
+
+    def _drop(self, engine: _Engine) -> bool:
+        """False when somebody else already stopped this engine."""
+        with self._guard:
+            mine = self.engine is engine
+            if mine:
+                self.engine = None
+        if mine:
+            engine.stop()
+        return mine
+
+
+# ------------------------------------------------------------------ the server
+
+
+class Refused(Exception):
+    def __init__(self, status: int, code: str = "crashed") -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
 
 
 class _Handler(BaseHTTPRequestHandler):
+    server: "LocalServer"
     server_version = "TrueRedact"
     sys_version = ""
 
@@ -253,25 +250,48 @@ class _Handler(BaseHTTPRequestHandler):
 
     `ThreadingHTTPServer` gives every connection a thread and `BaseHTTPRequestHandler`
     sets no timeout, so a client that opens a socket and sends nothing holds a thread
-    for the life of the process — before any token is checked. Any local process could
+    for the life of the process, before any token is checked. Any local process could
     then wedge the UI, which is launched from a desktop icon with no terminal to
     recover from.
     """
 
-    token: str = ""
-    max_pages: int = DEFAULT_MAX_PAGES
-    max_file_size_mb: int = DEFAULT_MAX_FILE_SIZE_MB
-
     def log_message(self, *args) -> None:
         """Silence per-request logging; the document name is not ours to print."""
 
-    def _json(self, status: HTTPStatus, payload: dict) -> None:
-        body = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+    def do_GET(self) -> None:
+        self._answer({"/api/result", "/api/render", "/api/fixed"})
+
+    def do_POST(self) -> None:
+        self._answer({"/api/open", "/api/scan", "/api/fix", "/api/cancel", "/quit"})
+
+    def _answer(self, calls: set[str]) -> None:
+        number = next(self.server.numbers)
+        url = urlsplit(self.path)
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        try:
+            if not self._loopback_host():
+                raise Refused(403)
+            if self.command == "GET" and url.path == "/":
+                self._send_page(query.get("t", ""))
+                return
+            if not self._own_page():
+                raise Refused(403)
+            if url.path in calls:
+                self._call(url.path, query, self._desk(), number)
+            elif self.command == "GET":
+                self._send_file(unquote(url.path))
+            else:
+                raise Refused(404)
+        except Refused as exc:
+            self._json({"code": exc.code}, exc.status)
+        except EngineError as exc:
+            self._json({"code": exc.code}, 400)
+        except Stopped:
+            self._json({"code": "crashed"}, 409)
+        except ChildProcessError:
+            self._json({"code": "crashed"}, 500)
+
+    # ---- who is asking
 
     def _loopback_host(self) -> bool:
         """Reject anything not addressed to loopback.
@@ -283,112 +303,208 @@ class _Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
         return host in {"127.0.0.1", "localhost", "::1"}
 
-    def do_GET(self) -> None:
-        if not self._loopback_host():
-            self.send_error(HTTPStatus.FORBIDDEN, "non-loopback host")
-            return
-        if urllib.parse.urlparse(self.path).path != "/":
-            self.send_error(HTTPStatus.NOT_FOUND)
-            return
-        body = _PAGE.encode("utf-8")
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        # The page has no external references
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; "
-            "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-            "img-src data:; connect-src 'self'",
+    def _own_page(self) -> bool:
+        """Reject what a browser marks as sent by another site. Programs that are not
+        browsers send neither header, the token is what stops them."""
+        origin = self.headers.get("Origin")
+        site = self.headers.get("Sec-Fetch-Site", "same-origin")
+        return site in {"same-origin", "none"} and (
+            origin is None or origin == f"http://{self.headers['Host']}"
         )
+
+    def _desk(self) -> Desk:
+        supplied = self.headers.get("X-TrueRedact-Token", "").encode()
+        for token, desk in list(self.server.desks.items()):
+            if secrets.compare_digest(supplied, token.encode()):
+                return desk
+        raise Refused(403)
+
+    # ---- the calls of web/src/engine/loopbackEngine.ts
+
+    def _call(self, path: str, query: dict, desk: Desk, number: int) -> None:
+        if path == "/api/open":
+            limits = self.server.max_pages, self.server.max_bytes
+            data = self._body(self.server.max_bytes)
+            info = desk.open(number, self._given_up, data, *limits)
+            self.server.make_room(desk)
+            self._json(info)
+        elif path == "/api/scan":
+            page = _whole(query, "page")
+            self._json(desk.ask("scan", page, given_up=self._given_up))
+        elif path == "/api/result":
+            self._json(desk.ask("result"))
+        elif path == "/api/render":
+            page, width = _whole(query, "page"), _whole(query, "width")
+            picture = desk.ask("render", query.get("copy", "original"), page, width)
+            self._send(picture, "image/png")
+        elif path == "/api/fix":
+            include = _names(self._body(_MAX_LIST_BYTES))
+            self._json(desk.ask("fix", include))
+        elif path == "/api/fixed":
+            self._send(desk.ask("fixed"), "application/pdf")
+        elif path == "/api/cancel":
+            desk.cancel()
+            self._json({})
+        else:
+            self._json({"stopped": True})
+            # Shutdown blocks until the serve loop exits
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    def _given_up(self) -> bool:
+        """The browser closed this connection, as it does for a check it dropped."""
+        try:
+            waiting, _, _ = select.select([self.connection], [], [], 0)
+            return bool(waiting) and not self.connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
+
+    def _body(self, limit: int) -> bytes:
+        size = self.headers.get("Content-Length", "")
+        if not (size.isascii() and size.isdecimal()):
+            raise Refused(400)
+        left = int(size)
+        if left > limit:
+            # Read and thrown away, because a browser only shows the answer to an
+            # upload it could finish
+            while left and (part := self.rfile.read(min(left, 1 << 16))):
+                left -= len(part)
+            raise Refused(413, "too_large")
+        data = self.rfile.read(left)
+        if len(data) < left:
+            raise ConnectionAbortedError("the upload stopped")
+        return data
+
+    # ---- the frontend
+
+    def _send_page(self, supplied: str) -> None:
+        token = self.server.token
+        if not secrets.compare_digest(supplied.encode(), token.encode()):
+            self._send(_WRONG_ADDRESS.encode(), "text/plain; charset=utf-8", 403)
+            return
+        # A token of its own for each tab, so that tabs never share a file
+        own = secrets.token_urlsafe(24)
+        self.server.desks[own] = Desk()
+        tag = (
+            f'<meta name="trueredact-token" content="{own}" '
+            f'data-max-megabytes="{self.server.max_file_size_mb}" '
+            f'data-max-pages="{self.server.max_pages}">'
+        )
+        html = (self.server.app / "index.html").read_text(encoding="utf-8")
+        html = html.replace("</head>", f"{tag}</head>", 1)
+        self._send(html.encode(), "text/html; charset=utf-8")
+
+    def _send_file(self, path: str) -> None:
+        name = path.removeprefix("/")
+        # The engine for the browser and the offline copy belong to the website
+        kind = _TYPES.get(Path(name).suffix)
+        if kind is None or name == "sw.js" or name.startswith("engine/"):
+            raise Refused(404)
+        try:
+            file = (self.server.app / name).resolve()
+            if not file.is_relative_to(self.server.app) or "\\" in name:
+                raise Refused(404)
+            data = file.read_bytes()
+        except (OSError, ValueError):  # missing, a folder, or not a name at all
+            raise Refused(404) from None
+        self._send(data, kind)
+
+    # ---- answers
+
+    def _json(self, value: object, status: int = 200) -> None:
+        body = json.dumps(value).encode()
+        self._send(body, "application/json; charset=utf-8", status)
+
+    def _send(self, body: bytes, kind: str, status: int = 200) -> None:
+        self.send_response(status)
+        for name, value in (
+            ("Content-Type", kind),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+            ("Content-Security-Policy", _POLICY),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+            ("Referrer-Policy", "no-referrer"),
+            ("X-Content-Type-Options", "nosniff"),
+        ):
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def do_POST(self) -> None:
-        if not self._loopback_host():
-            self.send_error(HTTPStatus.FORBIDDEN, "non-loopback host")
-            return
 
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path not in {"/scan", "/quit"}:
-            self.send_error(HTTPStatus.NOT_FOUND)
-            return
+def _whole(query: dict, name: str) -> int:
+    try:
+        return int(query.get(name, ""))
+    except ValueError:
+        raise Refused(400) from None
 
-        # Stops any other browser page posting files here
-        supplied = urllib.parse.parse_qs(parsed.query).get("t", [""])[0]
-        if not self.token or not secrets.compare_digest(supplied, self.token):
-            self._json(HTTPStatus.FORBIDDEN, {"error": "invalid session token"})
-            return
 
-        if parsed.path == "/quit":
-            # Shutdown blocks until the serve loop exits
-            self._json(HTTPStatus.OK, {"stopped": True})
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
-            return
+def _names(body: bytes) -> list[str]:
+    try:
+        names = json.loads(body)
+    except ValueError:
+        raise Refused(400) from None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise Refused(400)
+    return names
 
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            self._json(HTTPStatus.BAD_REQUEST, {"error": "bad Content-Length"})
-            return
 
-        # Refuse oversized uploads before reading the body
-        if length <= 0:
-            self._json(HTTPStatus.BAD_REQUEST, {"error": "empty upload"})
-            return
-        if length > self.max_file_size_mb * 1024 * 1024:
-            self._json(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {"error": f"file is larger than the {self.max_file_size_mb} MB limit"},
-            )
-            return
+class LocalServer(ThreadingHTTPServer):
+    def __init__(
+        self, port: int, app: Path, max_pages: int, max_file_size_mb: int
+    ) -> None:
+        self.app = app.resolve()
+        self.max_pages = max_pages
+        self.max_file_size_mb = max_file_size_mb
+        self.max_bytes = max_file_size_mb * 1024 * 1024
+        self.token = secrets.token_urlsafe(24)
+        self.numbers = itertools.count()
+        self.desks: dict[str, Desk] = {}
+        self._opened: list[Desk] = []
+        self._opened_guard = threading.Lock()
+        # Never 0.0.0.0, the socket must stay off the network. Last, because a busy
+        # port ends in server_close.
+        super().__init__(("127.0.0.1", port), _Handler)
 
-        data = self.rfile.read(length)
-        try:
-            summary, report = scan_bytes(
-                data, max_pages=self.max_pages, max_file_size_mb=self.max_file_size_mb
-            )
-        except LoadError as exc:
-            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            return
-        except Exception as exc:  # noqa: BLE001 - one bad upload must not kill the server
-            self._json(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"error": f"unexpected {type(exc).__name__} while reading the file"},
-            )
-            return
+    def make_room(self, desk: Desk) -> None:
+        with self._opened_guard:
+            self._opened = [d for d in self._opened if d is not desk and d.engine]
+            self._opened.append(desk)
+            too_many = self._opened[:-MAX_OPEN_FILES]
+        for old in too_many:
+            old.close()
 
-        self._json(HTTPStatus.OK, {**summary, "report_html": report})
+    def handle_error(self, request, client_address) -> None:
+        # A browser that stops waiting is normal
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+    def server_close(self) -> None:
+        super().server_close()
+        for desk in list(self.desks.values()):
+            desk.close()
 
 
 def build_server(
     *,
+    app: Path,
     port: int = 0,
     max_pages: int = DEFAULT_MAX_PAGES,
     max_file_size_mb: int = DEFAULT_MAX_FILE_SIZE_MB,
-) -> tuple[ThreadingHTTPServer, str]:
+) -> tuple[LocalServer, str]:
     """Return a loopback-bound server and the URL that authorizes the page."""
-    token = secrets.token_urlsafe(24)
-    handler = type(
-        "BoundHandler",
-        (_Handler,),
-        {"token": token, "max_pages": max_pages, "max_file_size_mb": max_file_size_mb},
-    )
-    # Never 0.0.0.0 the socket must stay off the network
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    url = f"http://127.0.0.1:{server.server_port}/?t={token}"
-    return server, url
+    server = LocalServer(port, app, max_pages, max_file_size_mb)
+    return server, f"http://127.0.0.1:{server.server_port}/?t={server.token}"
 
 
 def serve(
     *,
+    app: Path,
     port: int = 0,
     open_browser: bool = True,
     max_pages: int = DEFAULT_MAX_PAGES,
     max_file_size_mb: int = DEFAULT_MAX_FILE_SIZE_MB,
 ) -> int:
     server, url = build_server(
-        port=port, max_pages=max_pages, max_file_size_mb=max_file_size_mb
+        app=app, port=port, max_pages=max_pages, max_file_size_mb=max_file_size_mb
     )
     # Flushed because a desktop launch has no terminal
     print(f"TrueRedact is running at {url}", flush=True)
@@ -404,4 +520,4 @@ def serve(
     return 0
 
 
-__all__ = ["build_server", "plain_summary", "scan_bytes", "serve"]
+__all__ = ["build_server", "find_app", "serve"]

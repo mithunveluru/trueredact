@@ -4,6 +4,7 @@ import signal
 import socket
 import subprocess
 import sys
+import urllib.request
 
 import pymupdf
 import pytest
@@ -378,7 +379,23 @@ def test_ctrl_c_during_a_scan_stops_quietly(leaky):
 # -------------------------------------------------------------------------- ui
 
 
-def test_ui_on_a_busy_port_says_so_in_one_line(capsys):
+@pytest.fixture
+def built(monkeypatch, tmp_path):
+    """The window needs its built files, which need Node to make."""
+    monkeypatch.setattr(web, "find_app", lambda: tmp_path)
+
+
+def test_ui_without_its_files_says_how_to_get_them(capsys, monkeypatch):
+    monkeypatch.setattr(web, "find_app", lambda: None)
+    monkeypatch.setattr(web, "serve", lambda **_: pytest.fail("must not start"))
+    assert main(["ui", "--no-browser"]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and "Traceback" not in err
+    assert "node scripts/build-local.mjs" in err and "/releases" in err
+    assert "scan" in err, "the rest still works"
+
+
+def test_ui_on_a_busy_port_says_so_in_one_line(capsys, built):
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
         busy.listen()
@@ -398,7 +415,7 @@ def test_ui_with_an_invalid_port_says_so_in_one_line(capsys, monkeypatch, port):
     assert "65535" in err
 
 
-def test_ui_on_a_forbidden_port_says_so_in_one_line(capsys, monkeypatch):
+def test_ui_on_a_forbidden_port_says_so_in_one_line(capsys, monkeypatch, built):
     def refuse(**_):
         raise PermissionError(13, "Permission denied")
 
@@ -406,6 +423,34 @@ def test_ui_on_a_forbidden_port_says_so_in_one_line(capsys, monkeypatch):
     assert main(["ui", "--no-browser", "--port", "80"]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1 and "80" in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGINT for a child there")
+def test_ctrl_c_closes_the_window_and_its_engine(tmp_path):
+    (tmp_path / "index.html").write_text("<head></head>")
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from trueredact import cli, web\n"
+        "if __name__ == '__main__':\n"
+        "    web.find_app = lambda: Path(sys.argv[1])\n"
+        "    sys.exit(cli.main(['ui', '--no-browser']))\n"
+    )
+    (tmp_path / "start.py").write_text(code)
+    child = subprocess.Popen(
+        [sys.executable, str(tmp_path / "start.py"), str(tmp_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    url = child.stdout.readline().split()[-1]
+    assert url.startswith("http://127.0.0.1:")
+    with urllib.request.urlopen(url, timeout=10) as answer:
+        assert b"trueredact-token" in answer.read()
+    child.send_signal(signal.SIGINT)
+    out, err = child.communicate(timeout=20)
+    assert child.returncode == 0
+    assert "stopped" in out and err == ""
 
 
 def test_no_arguments_is_a_usage_error_not_a_crash():
