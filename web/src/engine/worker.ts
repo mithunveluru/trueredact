@@ -77,14 +77,25 @@ async function load(base: string) {
     }
   }
   const files = new Map<string, ArrayBuffer>()
-  await Promise.all(
-    Object.keys(manifest.sizes).map(async (name) => {
-      const data = await download(base + name, cache, onBytes)
-      if (name.endsWith(PACKED)) files.set(name.slice(0, -PACKED.length), await unpack(data))
-      else files.set(name, data)
-    }),
+  const get = async (name: string) => {
+    const data = await download(base + name, cache, onBytes)
+    if (name.endsWith(PACKED)) files.set(name.slice(0, -PACKED.length), await unpack(data))
+    else files.set(name, data)
+  }
+  // The library is most of the download. The runtime starts while it is still coming.
+  const library = get(manifest.wheel)
+  const runtime = Promise.all(
+    Object.keys(manifest.sizes)
+      .filter((name) => name !== manifest.wheel)
+      .map(get),
   )
-  post({ starting: true })
+  Promise.all([library, runtime]).then(
+    () => post({ starting: true }),
+    () => {
+      // Whoever waits for these below hears about it.
+    },
+  )
+  await runtime
 
   // The runtime asks for its files by address. Hand it the ones we already hold.
   const realFetch = scope.fetch.bind(scope)
@@ -119,6 +130,7 @@ async function load(base: string) {
     },
     packageBaseUrl: base,
   })
+  await library
   await pyodide.loadPackage(base + manifest.wheel, { checkIntegrity: false })
   for (const [path, text] of Object.entries(source)) {
     const full = `/app/${path}`
