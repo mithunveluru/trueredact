@@ -8,7 +8,7 @@ SETS = {
     "holdout": (70919, "holdout", "holdout"),
     "final": (418803, "final", "final"),
 }
-FROZEN = ""
+FROZEN = "f132ea75415de74eef1983aa1e1bf9057c829bb89b3acaa692152932ec96eb35"
 """Hash of the final set's expected answers, taken before any engine ran on it."""
 
 

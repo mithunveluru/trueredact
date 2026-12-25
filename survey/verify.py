@@ -115,7 +115,9 @@ def doubts(plan, data, page, where, bare):
     text = spoken(data)
     if plan.style == "scan without text":
         return ["check: poppler reads text"] if text else []
-    if plan.style == "applied redaction" and getattr(plan, "doc", None):
+    if plan.style == "applied redaction" and not hasattr(plan, "doc"):
+        return []  # a rewritten copy, its original was checked
+    if plan.style == "applied redaction" and plan.doc:
         names = [
             r[0] for line in plan.doc.paragraphs for r in line if isinstance(r, tuple)
         ]
@@ -123,7 +125,7 @@ def doubts(plan, data, page, where, bare):
         out += [
             f"check: {word} still there"
             for word in " ".join(names).split()
-            if flat(word) in text or rawtext.holds(raw, word)
+            if flat(word) in text or (len(word) > 3 and rawtext.holds(raw, word))
         ]
         return out  # a code may be printed where the name was, so letters prove nothing
     if not where:

@@ -6,6 +6,7 @@ before any engine saw a file. `python -m survey` refuses to run it unasked.
 """
 
 import io
+import re
 from dataclasses import replace
 from itertools import cycle
 
@@ -848,6 +849,18 @@ def covered(rng, script, producer, cover, tool):
     return plan
 
 
+def without_readings(data):
+    """Drops the reading text of letters that are gone. Chrome writes it for every
+    joined letter and a redaction leaves it behind, so the name could be read there."""
+    pdf = pikepdf.open(io.BytesIO(data))
+    page = pdf.pages[0]
+    page.contents_coalesce()
+    empty = rb"/Span\s*<</ActualText\s*<[0-9A-Fa-f]*>\s*>>\s*BDC((?:(?!BDC|EMC|Tj|TJ).)*)EMC"
+    code = re.sub(empty, rb"\1", page.Contents.read_bytes(), flags=re.DOTALL)
+    page.Contents = pdf.make_stream(code)
+    return draw.save(pdf)
+
+
 def coded(rng, script, producer, spoken):
     """A real redaction with a code printed on the bar, and perhaps read back by a scanner."""
     plan = marked(
@@ -866,7 +879,9 @@ def coded(rng, script, producer, spoken):
             )
         if spoken:
             lines += [replace(t, invisible=True) for t in lines]
-        return draw.stamp(data, Sheet(lines, (595.276, 841.89)), "PyMuPDF")
+        return draw.stamp(
+            without_readings(data), Sheet(lines, (595.276, 841.89)), "PyMuPDF"
+        )
 
     plan.after = add
     plan.why = "the name was removed, a code is printed on the bar"
