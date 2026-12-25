@@ -8,10 +8,10 @@ and nothing ever leaves your machine.
 
 Use it from a terminal, or drag a file onto a window.
 
-> **Known problem: do not rely on a "nothing found" result yet.** A box drawn over
-> only part of a line, such as one name inside a sentence, is currently missed, and
-> the name can still be copied out of the file. A fix is being worked on. Until then,
-> try to select and copy the text under every box yourself before you send a file.
+> **Read a "nothing found" result with care.** It covers what was checked, not
+> everything. Text inside pictures, attached files, and names nobody covered are not
+> checked. An earlier version missed boxes over part of a line. If you relied on a
+> result from before 26 December 2026, check that file again.
 
 ## Install
 

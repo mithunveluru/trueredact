@@ -250,7 +250,7 @@ def test_plain_summary_is_pure(monkeypatch):
     assert plain_summary(report)["status"] == "clean"
 
 
-def test_a_clean_answer_warns_that_boxes_over_part_of_a_line_are_missed():
-    """Goes when the detector checks single characters. Until then the gap is stated."""
+def test_a_clean_answer_says_what_was_not_checked():
     summary, _ = scan_bytes(fx.clean(), max_pages=500, max_file_size_mb=100)
-    assert "only part of a line" in summary["detail"]
+    assert "pictures" in summary["detail"]
+    assert "never covered" in summary["detail"]
