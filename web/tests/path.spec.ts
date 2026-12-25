@@ -4,14 +4,18 @@ import { drop, heading, primary, recordAnswers, view, ready } from './helpers'
 
 test.use({ serviceWorkers: 'allow' })
 
-test('one action gives the answer and one more the fixed copy', async ({ page }) => {
+test('one action gives the answer and one more the fixed copy', async ({ page, browserName }) => {
   await page.goto('./')
   await drop(page, 'public/example.pdf', 'letter to the board.pdf')
   await expect(heading(page)).toHaveText('6 hidden words can still be read')
 
   const download = page.waitForEvent('download')
   await primary(page).click()
-  expect((await download).suggestedFilename()).toBe('letter to the board-fixed.pdf')
+  // The app asks for the name with spaces. The WebKit of Playwright writes them as underscores.
+  expect((await download).suggestedFilename()).toBe(
+    browserName === 'webkit' ? 'letter_to_the_board-fixed.pdf' : 'letter to the board-fixed.pdf',
+  )
+  await expect(page.getByText('letter to the board-fixed.pdf')).toBeVisible()
   await expect(heading(page)).toHaveText('Checked again. The hidden text is gone.')
   const fixed = readFileSync(await (await download).path(), 'latin1')
   expect(fixed.startsWith('%PDF-')).toBe(true)

@@ -43,6 +43,8 @@ export async function drop(page: Page, path: string, name = path.split('/').pop(
     },
     [readFileSync(path).toString('base64'), name],
   )
+  // Nobody can let go of a file over a page that is not there yet.
+  await expect(page.locator('main')).toBeVisible()
   await page.dispatchEvent('body', 'dragover', { dataTransfer: transfer })
   await page.dispatchEvent('body', 'drop', { dataTransfer: transfer })
 }
@@ -59,9 +61,15 @@ export async function startAgain(page: Page) {
 
 /** WCAG 2.2 AA, plus the best practice rules of the tool. */
 export async function expectAccessible(page: Page, state: string) {
+  // Colours on their way from one theme to the other are not what anyone reads.
+  await page.waitForFunction(() =>
+    document.getAnimations().every(({ playState }) => playState !== 'running'),
+  )
   const { violations } = await new AxeBuilder({ page }).analyze()
   const found = violations.map(
-    (v) => `${state}: ${v.id} (${v.impact}) ${v.nodes.map((n) => n.html).join(' | ')}`,
+    (v) =>
+      `${state}: ${v.id} (${v.impact}) ` +
+      v.nodes.map((n) => `${n.html} ${n.any.map(({ message }) => message).join()}`).join(' | '),
   )
   expect(found).toEqual([])
 }

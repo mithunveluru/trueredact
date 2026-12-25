@@ -18,6 +18,8 @@ async function tabTo(page: Page, name: string | RegExp, role: 'button' | 'slider
 test('the whole path works with the keyboard alone', async ({ page, browserName }) => {
   // Safari only tabs to buttons with a system setting that Playwright cannot turn on.
   test.skip(browserName === 'webkit', 'Tab skips buttons in WebKit by default')
+  // Playwright needs a moment before it can catch the window for a file, so it starts here.
+  const chooser = page.waitForEvent('filechooser')
   await page.goto('./')
   await ready(page)
 
@@ -29,7 +31,6 @@ test('the whole path works with the keyboard alone', async ({ page, browserName 
   await expect(bar).toHaveAttribute('aria-valuetext', /Maria Keller/)
 
   await tabTo(page, 'Choose a PDF')
-  const chooser = page.waitForEvent('filechooser')
   await page.keyboard.press('Enter')
   await (await chooser).setFiles(pdf('fake_redacted'))
   await expect(heading(page)).toHaveText('1 hidden word can still be read')
