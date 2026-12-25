@@ -2,7 +2,7 @@
 
 The PDFs are checked in, so the tests run without these programs. Every name in
 them is invented. Run `python tests/fixtures/real/make.py` to build them again; it
-needs soffice, google-chrome and pdflatex.
+needs soffice, google-chrome, pdflatex and lualatex.
 """
 
 import subprocess
@@ -65,6 +65,16 @@ TEX = r"""\documentclass{article}\usepackage[T1]{fontenc}\usepackage{lmodern,xco
 Dear \cover{Griffin Affleck}, your office file is fine.\par\medskip\noindent
 The \fcolorbox{black}{yellow}{Nora Field} box is only a frame.\par\medskip\noindent
 $x^2 + \frac{a}{b}$ and \underline{Tom Reed} are plain.
+\end{document}"""
+
+# LuaTeX moves the pen between words and writes no space
+HINDI = r"""\documentclass{article}\usepackage{fontspec,xcolor}
+\usepackage[paperwidth=12cm,paperheight=4cm,margin=1cm]{geometry}\pagestyle{empty}
+\setmainfont{Noto Sans Devanagari}[Renderer=HarfBuzz,Script=Devanagari]
+\newcommand{\cover}[1]{\leavevmode\setbox0=\hbox{#1}\rlap{\copy0}%
+\rlap{\rule[-\dp0]{\wd0}{\dimexpr\ht0+\dp0}}\hskip\wd0\relax}
+\begin{document}\noindent
+श्री \cover{कविता शर्मा} आज आए।
 \end{document}"""
 
 ODF = """<?xml version="1.0" encoding="UTF-8"?>
@@ -163,6 +173,10 @@ def main() -> None:
             for _ in range(2):
                 _run("pdflatex", "-interaction=batchmode", f"{name}.tex", cwd=tmp)
             (HERE / f"{name}.pdf").write_bytes((work / f"{name}.pdf").read_bytes())
+        (work / "luatex-hindi.tex").write_text(HINDI, encoding="utf-8")
+        _run("lualatex", "-interaction=batchmode", "luatex-hindi.tex", cwd=tmp)
+        made = (work / "luatex-hindi.pdf").read_bytes()
+        (HERE / "luatex-hindi.pdf").write_bytes(made)
         for name, body in LIBREOFFICE.items():
             (work / f"{name}.fodg").write_text(ODF % body, encoding="utf-8")
             _run(

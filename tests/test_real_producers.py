@@ -29,6 +29,7 @@ def scan(name):
         ("chrome-part", ["John Smith"]),
         ("libreoffice-part", ["John Smith"]),
         ("pdftex-part", ["Griffin Affleck"]),
+        ("luatex-hindi", ["कविता शर्मा"]),
         ("chrome-styles", ["Mary Jones", "Peter Brown", "Clara Stone", "Oliver Marsh"]),
         # A thick pen line, then two boxes over one name. The yellow glass is no cover
         ("libreoffice-styles", ["Mary Jones", "Peter Brown"]),

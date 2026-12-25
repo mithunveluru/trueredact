@@ -63,6 +63,7 @@ meant to hide the text, and one that is both see-through and copyable is worse, 
 better. A light fill this thin is a highlighter."""
 
 _DARK = 0.4
+_WHITE = (1.0, 1.0, 1.0)
 _HIDDEN_CONTRAST = 0.15
 _SAME_COLOR = 0.08
 _WORK_LIMIT = 2_500_000
@@ -181,6 +182,8 @@ class _Letter:
     covers: list[int] = field(default_factory=list)
     """Indices into `_Page.covers`, the most important first."""
     behind: ShapeObject | None = None
+    label: bool = False
+    """Printed on an earlier box of the kind that hides it now."""
     twins: list["_Letter"] = field(default_factory=list)
 
     @property
@@ -477,6 +480,51 @@ class _Page:
                 if letter.state == _HIDDEN and self._open_height(letter) > 0:
                     letter.state = _PARTLY
 
+    def find_labels(self) -> None:
+        """Letters printed on one removal box and then hidden by the next one.
+
+        Removal tools print a label on their box, and where two removals overlap the
+        second box hides the first label. A dark area higher than two lines is part of
+        the design of the page, and text on it is as secret as any other.
+        """
+        hidden = [
+            x
+            for x in self.letters
+            if x.state == _HIDDEN and x.covers and self._is_dark_box(x.covers[0])
+        ]
+        if not hidden:
+            return
+        backs = [
+            s for s in self._backs() if _brightness(s.fill_color or _WHITE) < _DARK
+        ]
+        grid = Grid()
+        for index, shape in enumerate(backs):
+            grid.add(index, shape.bbox)
+        for letter in hidden:
+            top = self.covers[letter.covers[0]].shape
+            side = _surroundings(letter.span)[1]
+            earlier = []
+            for index in {i for cell in grid.lists(letter.char.bbox) for i in cell}:
+                shape = backs[index]
+                self.spend()
+                if (
+                    top is not None
+                    and shape.paint_order < letter.span.paint_order
+                    and shape.bbox[side + 2] - shape.bbox[side] <= 2 * letter.size
+                    and _alike(shape.fill_color, top.fill_color)
+                    and not _alike(shape.fill_color, letter.span.color)
+                ):
+                    earlier.append(shape)
+            if earlier:
+                points = _samples(letter.char)
+                self.spend(len(points) * len(earlier))
+                on = sum(any(s.paints(*p) for s in earlier) for p in points)
+                letter.label = on >= COVERED * len(points)
+
+    def _is_dark_box(self, index: int) -> bool:
+        shape = self.covers[index].shape
+        return shape is not None and _brightness(shape.fill_color or _WHITE) < _DARK
+
     def _open_height(self, letter: _Letter) -> float:
         """How much of the letter's height above the baseline is open from side to
         side. Zero if no part of it is hidden from side to side, because then the box
@@ -732,11 +780,15 @@ class _Page:
             same = behind is not None and _alike(span.color, behind.fill_color)
             if not same and not _is_light(span.color):
                 continue
-            look = pixels.look(_patch(letter)) if pixels else None
+            patch = _patch(letter)
+            if same and behind is not None:
+                # The background may end a hair before the letter does
+                patch = intersect(patch, behind.bbox) or patch
+            look = pixels.look(patch) if pixels else None
             if pixels and look is not None and look[0] and look[2] - look[1] >= 3:
                 # The same grey is not yet the same colour
                 self.spend(20)
-                if pixels.stands_out(_patch(letter), span.color):
+                if pixels.stands_out(patch, span.color):
                     continue
             if (look is None and same) or (look is not None and look[0]):
                 letter.state, letter.share = _HIDDEN, 1.0
@@ -822,6 +874,7 @@ class _Piece:
     kind: str
     text: str = ""
     repeated: bool = False
+    label: bool = False
     copies: list[_Letter] = field(default_factory=list)
     """The same letters painted again at the same spot. One secret to a reader, but
     every copy has to go."""
@@ -1233,7 +1286,7 @@ def _group(pieces: list[_Piece]) -> list[list[_Piece]]:
         if piece.kind == _PICTURE:
             keys = {("picture", 0)}
         for key in keys:
-            full = (piece.kind, piece.repeated, *key)
+            full = (piece.kind, piece.repeated, piece.label, *key)
             if full in owner:
                 parent[root(index)] = root(owner[full])
             else:
@@ -1281,6 +1334,11 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
             f"{what} painted before {by} are covered, but the same text can also be read "
             f"elsewhere on this page, so it may not be a secret"
         )
+    elif first.kind == _HIDDEN and first.label:
+        reason = (
+            f"{what} painted before {by} are covered, but they were printed on an "
+            f"earlier box of the same colour, so they may only be the label of that box"
+        )
     elif first.kind == _HIDDEN:
         verdict = Verdict.FAKE_REDACTION
         if marked and not shapes:
@@ -1324,8 +1382,9 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         )
     else:
         reason = (
-            f"{what} lie under a raster image; neither its paint order nor the rendered "
-            f"page proves whether the image hides this text"
+            f"{what} lie under a raster image. A scan with its recognised text below the "
+            f"picture looks the same in the file, so the paint order does not prove that "
+            f"the image hides this text"
         )
     return Finding(
         page_number=page.page.page_number,
@@ -1389,6 +1448,7 @@ def _covered_text(content: PageContent) -> list[Finding]:
                 break
             page.classify()
         page.check_cut_lines()
+        page.find_labels()
         page.check_see_through()
         page.check_pictures()
         page.check_same_color()
@@ -1408,6 +1468,7 @@ def _covered_text(content: PageContent) -> list[Finding]:
         pieces = _join_pieces(_pieces(page.letters), seen, page.letters)
         for piece in pieces:
             piece.text = _read(piece.letters)
+            piece.label = sum(x.label for x in piece.letters) > 0.8 * len(piece.letters)
         pieces = _without_copies([p for p in pieces if _says_something(p)])
         try:
             _find_repeats(pieces, page)

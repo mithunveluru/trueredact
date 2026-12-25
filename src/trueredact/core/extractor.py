@@ -64,6 +64,10 @@ _MIN_STROKE = 1.5
 """pt. Thinner strokes are rules, underlines and box outlines. A pen that hides
 words is several points wide; a scribble of 2 pt lines can still add up."""
 
+_WORD_GAP = 0.15
+"""Gap between words as a share of the type size. The space of common Indian fonts is
+0.2 to 0.3 of it, and TeX narrows it by up to a third."""
+
 _CURVE_STEPS = 8
 _REPLACEMENT = "\ufffd"
 _FULL_BLOCK = "\u2588"
@@ -159,15 +163,47 @@ _Known = tuple[str, BBox, int, int, bool]
 """Text, inked box, reading order, line and whether a space comes before."""
 
 
+def _between(before: dict, char: dict, side: int) -> float:
+    """The gap between two letters of a line, whichever way it runs."""
+    a, b = before["bbox"], char["bbox"]
+    return max(b[side] - a[side + 2], a[side] - b[side + 2])
+
+
+def _on_a_grid(chars: list[dict], side: int, size: float) -> set[int]:
+    """Made up spaces between letters that start one even step after each other."""
+    steps: list[tuple[float, list[int]]] = []
+    before = None
+    spaces: list[int] = []
+    for index, char in enumerate(chars):
+        if char["c"].isspace():
+            spaces.append(index)
+            continue
+        if before is not None and all(chars[i].get("synthetic") for i in spaces):
+            step = abs(char["origin"][side] - before["origin"][side])
+            steps.append((step, spaces))
+        before, spaces = char, []
+    if len(steps) < 4:
+        return set()
+    usual = sorted(step for step, _ in steps)[len(steps) // 2]
+    even = sum(abs(step - usual) <= 0.03 * usual for step, _ in steps)
+    if usual > size or even < 0.8 * len(steps):
+        return set()
+    return {i for step, places in steps if step <= 1.3 * usual for i in places}
+
+
 def _false_spaces(chars: list[dict], direction, size: float) -> set[int]:
     """Places where MuPDF put a space between letters that are only set far apart.
 
     It adds one for every wide gap, so S E C R E T comes back as six words. Where at
     least three such gaps follow each other, the usual gap is letter spacing, and only
-    a clearly wider one is a space. Spaces that are really in the file always count.
+    a clearly wider one is a space. Letters may also start at even steps whatever their
+    width, as on a form. Then only the narrow ones leave a wide gap, and only a step
+    that skips a place is a space. Spaces that are really in the file always count.
     """
+    if not any(char.get("synthetic") for char in chars):
+        return set()
     side = 0 if abs(direction[0]) > 0.5 else 1
-    false: set[int] = set()
+    false = _on_a_grid(chars, side, size)
     run: list[tuple[int, float]] = []
 
     def settle() -> None:
@@ -188,12 +224,35 @@ def _false_spaces(chars: list[dict], direction, size: float) -> set[int]:
             if not spaces:
                 settle()
             elif all(chars[i].get("synthetic") for i in spaces):
-                a, b = before["bbox"], char["bbox"]
-                gap = max(b[side] - a[side + 2], a[side] - b[side + 2])
-                run += [(i, gap) for i in spaces]
+                run += [(i, _between(before, char, side)) for i in spaces]
         before, spaces = char, []
     settle()
     return false
+
+
+def _spaces(chars: list[dict], direction, size: float) -> tuple[set[int], set[int]]:
+    """Spaces of a line that are none, and letters with a space missing before them.
+
+    TeX moves the pen between words and writes no space. MuPDF fills those in for
+    most scripts but not for Indian ones, whose letters otherwise touch each other.
+    """
+    missing: set[int] = set()
+    if any(_is_indic(char["c"]) for char in chars):
+        side = 0 if abs(direction[0]) > 0.5 else 1
+        for index in range(1, len(chars)):
+            before, char = chars[index - 1], chars[index]
+            if not _is_indic(before["c"]) and not _is_indic(char["c"]):
+                continue
+            a = before["bbox"]
+            if a[side] == a[side + 2] and unicodedata.category(before["c"]) != "Mn":
+                continue  # a vowel sign whose real width the file does not tell
+            if _between(before, char, side) > _WORD_GAP * size:
+                missing.add(index)
+    return _false_spaces(chars, direction, size), missing
+
+
+def _is_indic(char: str) -> bool:
+    return "\u0900" <= char <= "\u0dff"
 
 
 class _ReadingOrder:
@@ -222,9 +281,10 @@ class _ReadingOrder:
                 self.last_line += 1
                 chars = [char for span in line["spans"] for char in span["chars"]]
                 size = max((span["size"] for span in line["spans"]), default=0.0)
-                self._read_line(chars, _false_spaces(chars, line["dir"], size))
+                self._read_line(chars, _spaces(chars, line["dir"], size))
 
-    def _read_line(self, chars: list[dict], ignored: set[int]) -> None:
+    def _read_line(self, chars: list[dict], found: tuple[set[int], set[int]]) -> None:
+        ignored, missing = found
         space = False
         owner = rest = None
         keys = [self.key(char["origin"]) for char in chars]
@@ -234,6 +294,7 @@ class _ReadingOrder:
             if raw.isspace():
                 space = space or index not in ignored
                 continue
+            space = space or index in missing
             text = _decode(ord(raw)) if len(raw) == 1 else raw
             thin = box[0] == box[2] and box[1] != box[3]
             if _right_to_left(text):

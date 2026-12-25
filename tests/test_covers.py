@@ -231,6 +231,14 @@ def test_large_white_text_on_white_paper_is_hidden(size):
     assert answer(doc.tobytes()) == [("covered", "7.25")]
 
 
+def test_a_highlight_that_ends_a_hair_before_the_last_letter():
+    """Seen with LibreOffice: black on a black highlight, 0.08 pt short of the r."""
+    end = X + pymupdf.get_text_length("Annika Brightwater", fontsize=12)
+    before = f"0 g {X} {LOW} {end - 0.5 - X} {HIGH - LOW} re f"
+    data = build(before=before, line="Annika Brightwater")
+    assert answer(data) == [("covered", "Annika Brightwater")]
+
+
 def test_white_text_on_a_dark_bar_is_readable():
     doc = pymupdf.open()
     page = doc.new_page(width=400, height=300)
@@ -362,6 +370,47 @@ def test_a_number_replaced_on_a_slide_gives_back_the_old_one():
     assert answer(data) == [("covered", "5")]
 
 
+def applied_twice(first="Personal Privacy", second="Ongoing Matter", tall=16.0):
+    """The name is really gone. A removal box with its label was drawn there, and then
+    a second removal drew its own box and label over the first, as in the public
+    report `justice-dl`."""
+    doc = pymupdf.open("pdf", build(line="Dear"))
+    page = doc[0]
+    for words, grow in ((first, 0), (second, 1)):
+        rect = pymupdf.Rect(LEFT, Y - 11, RIGHT + 50 + 20 * grow, Y - 11 + tall)
+        page.draw_rect(rect, color=None, fill=(0, 0, 0))
+        spot = (LEFT, Y + 3 * grow)
+        page.insert_text(spot, words, fontname="hebo", fontsize=11, color=(1, 1, 0))
+    return doc.tobytes()
+
+
+def test_the_label_of_an_earlier_box_is_not_called_a_leak():
+    (finding,) = scan(applied_twice())
+    assert (finding.verdict, finding.code) == (Verdict.UNCERTAIN, "covered")
+    assert "label" in finding.reason
+
+
+def test_text_in_a_dark_table_under_a_box_is_still_a_leak():
+    """The dark area is the design of the page, not one box for one line."""
+    assert {f.verdict for f in scan(applied_twice(tall=60.0))} == {
+        Verdict.FAKE_REDACTION
+    }
+
+
+def recognised_label(shown):
+    """An applied box, then recognised text laid invisibly over the finished page."""
+    doc = pymupdf.open("pdf", build(f"0 g {BOX} f", line="Dear"))
+    if shown:
+        doc[0].insert_text((LEFT + 2, Y), "HOM (b)(6)", fontsize=10, color=(1, 1, 1))
+    doc[0].insert_text((LEFT + 3, Y), "HOM (b)(6)", fontsize=10, render_mode=3)
+    return doc.tobytes()
+
+
+def test_invisible_text_that_repeats_the_printed_label_is_clean():
+    assert answer(recognised_label(shown=True)) == []
+    assert answer(recognised_label(shown=False)) == [("covered", "HOM (b)(6)")]
+
+
 def test_text_typed_on_the_box_is_not_part_of_the_answer():
     data = build(
         f"0 g {BOX} f 1 g BT /helv 8 Tf {LEFT + 5} {300 - Y} Td (REMOVED) Tj ET"
@@ -435,7 +484,10 @@ def test_a_plain_picture_painted_later_hides_the_text():
 
 
 def test_a_busy_picture_over_text_is_uncertain():
-    assert answer(under_picture("photo")) == [("image_over", "John Smith")]
+    (finding,) = scan(under_picture("photo"))
+    assert (finding.code, finding.recovered_text) == ("image_over", "John Smith")
+    assert "A scan with its recognised text" in finding.reason
+    assert "does not prove" in finding.reason
 
 
 def test_a_transparent_stamp_over_text_hides_nothing():
@@ -685,6 +737,24 @@ def test_letters_set_far_apart_are_still_words(text, spacing, expected):
     stream = doc.xref_stream(xref).replace(b" Tf ", b" Tf %d Tc " % spacing)
     doc.update_stream(xref, stream)
     assert answer(doc.tobytes()) == [("covered", expected)]
+
+
+def on_a_grid(text, step, spaces=True):
+    """Every letter starts one even step after the last, whatever its width, as on a
+    form or a typewriter. Narrow letters leave wide gaps, which are not spaces."""
+    parts = [
+        f"BT /helv 12 Tf {50 + i * step} 240 Td ({letter}) Tj ET"
+        for i, letter in enumerate(text)
+        if spaces or letter != " "
+    ]
+    return build("0 g 40 220 350 40 re f", before=" ".join(parts), line=" ")
+
+
+@pytest.mark.parametrize("name", ["Priya Venkatesan", "Dmitri Halvorsen"])
+@pytest.mark.parametrize("step", [7.2, 10])
+@pytest.mark.parametrize("spaces", [True, False])
+def test_letters_on_an_even_grid_keep_their_words_whole(name, step, spaces):
+    assert answer(on_a_grid(name, step, spaces)) == [("covered", name)]
 
 
 def test_gaps_between_words_survive_without_a_space_in_the_file():
