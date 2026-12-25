@@ -8,7 +8,7 @@ import random
 from itertools import cycle
 
 from .docs import DocPlan
-from .draw import BLACK, WHITE, Annot, Line, Picture, Raw, Rect, Text, width
+from .draw import BLACK, WHITE, Annot, Line, Picture, Raw, Rect, Text, scanned, width
 from .page import Pad, Plan, Words, shrink
 from .papers import EVERY, INLINE, MARKS, compose, marked, natural, styled
 
@@ -188,7 +188,8 @@ def grid(rng):
         p.y = y
         p.line(str(rng.randrange(100, 999)), x=420)
         boxes.append((170, t.y - 11, 400, t.y + 4))
-    p.sheet.add(*[Rect(b, rng.choice([BLACK, (0.3, 0.3, 0.3)])) for b in boxes])
+    color = rng.choice([BLACK, (0.3, 0.3, 0.3)])
+    p.sheet.add(*[Rect(b, color) for b in boxes])
     return leak(p, " ".join(names), "one column of a table is blacked out", boxes)
 
 
@@ -296,8 +297,8 @@ def sticker(rng):
 @layout("scan with text layer", 2)
 def archive(rng):
     p = Pad(rng, WORDS, size=11, font="Caladea")
-    p.sheet.add(Picture((0, 0, 595, 842), "white"))
     ts = [p.sentence(invisible=True) for _ in range(4)]
+    p.sheet.ops.insert(0, scanned([t for t, _ in ts]))
     boxes = [t.box(name, p.pad(t)) for t, name in ts[1:3]]
     p.sheet.add(*[Rect(b) for b in boxes])
     text = f"{ts[1][1]} {ts[2][1]}"
@@ -502,6 +503,14 @@ def backdrop(rng):
     return clean(p, "photo painted before the text")
 
 
+@layout("scan with text layer", 3)
+def searchable(rng):
+    p = Pad(rng, WORDS, size=10.5, font="Gentium Basic")
+    ts = [p.sentence(invisible=True)[0] for _ in range(6)]
+    p.sheet.ops.insert(0, scanned(ts))
+    return Plan(p.sheet, "clean", None, "searchable scan", accept=("uncertain",))
+
+
 @layout("scan without text", 2)
 def fax(rng):
     p = Pad(rng, WORDS, size=12)
@@ -549,7 +558,6 @@ CAN = {
     "arabic": [
         "Chrome",
         "WeasyPrint",
-        "XeTeX",
         "Typst",
         "LibreOffice Writer",
         "LibreOffice Draw",

@@ -1,6 +1,7 @@
 """Builds the generated sets. Runs inside the survey's own environment."""
 
 import argparse
+import hashlib
 import importlib
 import io
 import json
@@ -83,13 +84,15 @@ def flat(s):
     return re.sub(r"[\s\u00ad\u200b-\u200f]", "", unicodedata.normalize("NFKC", s))
 
 
-def text_is_there(data, text):
-    """Whether poppler can also read the hidden text, in any order for shaped scripts."""
+def reading(data, text):
+    """How well poppler, a second opinion, can read the hidden text from the file."""
     out = subprocess.run(
         ["pdftotext", "-raw", "-", "-"], input=data, capture_output=True, check=False
     ).stdout
-    page, wanted = flat(out.decode(errors="replace")), flat(text)
-    return wanted in page or not set(wanted) - set(page)
+    page, words = flat(out.decode(errors="replace")), [flat(w) for w in text.split()]
+    if all(w in page for w in words):
+        return "whole"
+    return "damaged" if set("".join(words)) & set(page) else "absent"
 
 
 def looks_hidden(data, boxes):
@@ -119,8 +122,9 @@ class Folder:
     def add(self, data, plan, producer, page=1, extra="", hide=()):
         checks = []
         if plan.verdict == "leak":
-            if not text_is_there(data, plan.text):
-                checks.append("text not found by poppler")
+            stored = reading(data, plan.text)
+            if stored != "whole":
+                checks.append(f"text {stored} for poppler")
             if hide and not looks_hidden(data, hide):
                 checks.append("hidden area is not flat")
         slug = re.sub(r"\W+", "-", f"{producer} {plan.style}").strip("-").lower()
@@ -189,8 +193,29 @@ def typeset(producer, plans, rng, tmp):
     source, run = docs.PRODUCERS[producer]
 
     def convert(sources):
-        with tempfile.TemporaryDirectory(dir=tmp) as work:
-            return run(work, sources) if sources else []
+        """Typeset pages are kept, so changing one layout does not repeat them all."""
+        kept = CACHE / "typeset"
+        kept.mkdir(exist_ok=True)
+        paths = [
+            kept / (hashlib.sha256(f"{producer}\n{s}".encode()).hexdigest() + ".pdf")
+            if isinstance(s, str)
+            else None
+            for s in sources
+        ]
+        todo = [n for n, path in enumerate(paths) if not (path and path.exists())]
+        fresh = {}
+        if todo:
+            with tempfile.TemporaryDirectory(dir=tmp) as work:
+                fresh = dict(
+                    zip(todo, run(work, [sources[n] for n in todo]), strict=True)
+                )
+        for n, data in fresh.items():
+            if paths[n]:
+                paths[n].write_bytes(data)
+        return [
+            fresh[n] if n in fresh else paths[n].read_bytes()
+            for n in range(len(sources))
+        ]
 
     measured = [p for p in plans if p.mark]
     probes = convert([source(p.doc, True, p.inline, []) for p in measured])
@@ -247,9 +272,11 @@ def rewrites(folder, tmp, every):
         data = draw.rewrite((folder.path / case["file"]).read_bytes(), tool, tmp)
         name = f"{len(folder.cases):04d}-{tool.replace(' ', '-').lower()}-{case['file'][5:]}"
         (folder.path / name).write_bytes(data)
-        checks = []
-        if case["verdict"] == "leak" and not text_is_there(data, case["text"]):
-            checks.append("text not found by poppler")
+        stored = reading(data, case["text"]) if case["verdict"] == "leak" else "whole"
+        if stored == "absent":
+            print(f"  left out, {tool} dropped the hidden text of a file")
+            continue
+        checks = [] if stored == "whole" else [f"text {stored} for poppler"]
         folder.cases.append(
             case | {"file": name, "producer": f"{tool} rewrite", "checks": checks,
                     "why": f"{case['why']}; rewritten from {case['producer']}"}

@@ -29,7 +29,11 @@
    "file": "irs-i1040gi.pdf",
    "url": "https://www.irs.gov/pub/irs-pdf/i1040gi.pdf",
    "sha256": "482e9c487c608f1bbeaceef35bc3c0933e8b35443cfff447e4279d590468364a",
-   "bytes": 4434643
+   "bytes": 4434643,
+   "review": {
+    "leak_is": "true",
+    "why": "one character lies under a picture on the cover; page 1 looked at"
+   }
   },
   {
    "file": "irs-f1040es.pdf",
@@ -119,13 +123,21 @@
    "file": "govinfo-cdoc-110hdoc50.pdf",
    "url": "https://www.govinfo.gov/content/pkg/CDOC-110hdoc50/pdf/CDOC-110hdoc50.pdf",
    "sha256": "7f29c4a79e310cc7bcee5f3fd07fb1367e463bd4530fa5d854ebdd4fd4402e57",
-   "bytes": 4020598
+   "bytes": 4020598,
+   "review": {
+    "leak_is": "true",
+    "why": "typesetting notes in the margin of every page, in the colour of the paper; page 3 looked at"
+   }
   },
   {
    "file": "govinfo-plaw-107publ56.pdf",
    "url": "https://www.govinfo.gov/content/pkg/PLAW-107publ56/pdf/PLAW-107publ56.pdf",
    "sha256": "bed9884cea6a70e81f8d42a78d2301149ba9176cbbd6ad74b36e5a2dcdbfc0a2",
-   "bytes": 494039
+   "bytes": 494039,
+   "review": {
+    "leak_is": "true",
+    "why": "typesetting notes in the margin of every page, in the colour of the paper; page 5 looked at"
+   }
   },
   {
    "file": "cdc-db492.pdf",
@@ -149,13 +161,21 @@
    "file": "fda-download.pdf",
    "url": "https://www.fda.gov/media/71023/download",
    "sha256": "69fa9da511ea1d5b59f780700a3ee2c5e949e9add538781cdf1aaaa7d613a32a",
-   "bytes": 371604
+   "bytes": 371604,
+   "review": {
+    "leak_is": "true",
+    "why": "two table headings were painted over with grey; page 18 looked at"
+   }
   },
   {
    "file": "eia-aeo2023_narrative.pdf",
    "url": "https://www.eia.gov/outlooks/aeo/pdf/AEO2023_Narrative.pdf",
    "sha256": "571c10176dad2f2a4fe0a3d36bb9870980fd77e289b5b1fdb2a1d0df35866855",
-   "bytes": 3824628
+   "bytes": 3824628,
+   "review": {
+    "leak_is": "true",
+    "why": "an old page header lies under the blue band; pages 5, 8 and 37 looked at"
+   }
   },
   {
    "file": "federalreserve-financial-stability-report-20231020.pdf",
@@ -167,13 +187,21 @@
    "file": "justice-dl.pdf",
    "url": "https://www.justice.gov/archives/sco/file/1373816/dl",
    "sha256": "710c0811301cc314782bcc10382c0367624d76d4badeb75216a3b7f4833b8cbb",
-   "bytes": 11446227
+   "bytes": 11446227,
+   "review": {
+    "leak_is": "mostly false",
+    "why": "an invisible text layer repeats the label printed on each properly applied box, so the text is on view; a few spots inside black areas are undetermined; pages 7, 51, 184, 196 and 405 looked at"
+   }
   },
   {
    "file": "dni-ata-2023-unclassified-report.pdf",
    "url": "https://www.dni.gov/files/ODNI/documents/assessments/ATA-2023-Unclassified-Report.pdf",
    "sha256": "7a8c5a3bda5cd438903904a4eec6f4596d705c7a3bb9a8f92c402248faef613c",
-   "bytes": 1291213
+   "bytes": 1291213,
+   "review": {
+    "leak_is": "true",
+    "why": "a few characters lie under the picture on the back cover; page 40 looked at"
+   }
   },
   {
    "file": "media-csa_ai_security.pdf",
@@ -293,13 +321,21 @@
    "file": "ftc-csn-annual-data-book-2023.pdf",
    "url": "https://www.ftc.gov/system/files/ftc_gov/pdf/CSN-Annual-Data-Book-2023.pdf",
    "sha256": "a841893268b931d527a9124bb620f10f12a10b6b4d69f8842ad19ddba45aff71",
-   "bytes": 12068781
+   "bytes": 12068781,
+   "review": {
+    "leak_is": "true",
+    "why": "a map caption lies under a box on every state page; pages 6, 23 and 45 looked at"
+   }
   },
   {
    "file": "dol-minwagep.pdf",
    "url": "https://www.dol.gov/sites/dolgov/files/WHD/legacy/files/minwagep.pdf",
    "sha256": "2942fd7d91bc0c6380ce937f55d2f042db4b162cb9b10e20c22536272bce1b89",
-   "bytes": 176352
+   "bytes": 176352,
+   "review": {
+    "leak_is": "false",
+    "why": "two digits of a large number that can be read; its shadow picture is taken for a cover; page 1 looked at"
+   }
   }
  ]
 }

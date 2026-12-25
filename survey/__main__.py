@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -57,6 +58,8 @@ def main():
         return public.run_public(args.src)
     for name in SETS if args.set == "both" else [args.set]:
         if args.rebuild or stale(name):
+            if args.rebuild:
+                shutil.rmtree(CACHE / "typeset", ignore_errors=True)
             subprocess.run(
                 [prepare(), "-m", "survey.build", name], cwd=HERE.parent, check=True
             )

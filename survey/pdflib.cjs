@@ -14,7 +14,7 @@ async function draw(job) {
   const fonts = {}, pictures = {};
   for (const [k, p] of Object.entries(job.fonts))
     fonts[k] = await doc.embedFont(fs.readFileSync(p), {
-      subset: true,
+      subset: false, // its subsets lose letters of some fonts,
       features: { kern: false, liga: false, clig: false, calt: false },
     });
   for (const [k, b] of Object.entries(job.pictures)) pictures[k] = await doc.embedPng(b);

@@ -1,6 +1,6 @@
 """Hand placed layouts of the tuning set."""
 
-from .draw import BLACK, WHITE, Annot, Line, Picture, Rect, width
+from .draw import BLACK, WHITE, Annot, Line, Picture, Rect, scanned, width
 from .page import Pad, Plan, Words, shrink
 
 WORDS = Words(
@@ -271,9 +271,9 @@ def scribble(rng):
     x0, y0, x1, y1 = t.box(name, (0.1 * p.size, 0.1 * p.size))
     w = (y1 - y0) * 0.45
     rows = [y0 + w / 2, (y0 + y1) / 2, y1 - w / 2]
-    points = []
-    for n, y in enumerate(rows):
-        points += [(x0, y), (x1, y)] if n % 2 == 0 else [(x1, y), (x0, y)]
+    left, right = x0 + w / 2, x1 - w / 2  # the pen turns inside the box
+    points = [(x0, rows[0]), (right, rows[0]), (right, rows[1]), (left, rows[1])]
+    points += [(left, rows[2]), (x1, rows[2])]
     p.sheet.add(Line(points, round(w, 2)))
     return leak(
         p, name, "three overlapping pen passes hide the name", [(x0, y0, x1, y1)]
@@ -358,8 +358,8 @@ def letters(rng):
 @layout("scan with text layer", 3)
 def scan_layer(rng):
     p = Pad(rng, WORDS, size=12, font="Liberation Serif")
-    p.sheet.add(Picture((0, 0, 595, 842), "scan:"))
     ts = [p.sentence(invisible=True) for _ in range(3)]
+    p.sheet.ops.insert(0, scanned([t for t, _ in ts]))
     t, name = ts[1]
     box = t.box(name, p.pad(t))
     p.sheet.rect(box)
@@ -367,7 +367,7 @@ def scan_layer(rng):
         p.sheet,
         "leak",
         name,
-        "scan, then an invisible text layer, then a box over one name",
+        "scan, then the same text invisibly, then a box over one name",
         [shrink(box)],
     )
 
@@ -589,6 +589,20 @@ def clear_picture(rng):
     x0, y0, x1, y1 = t.box(name, 2)
     p.sheet.add(Picture((x0, y0, x1, y1), "clear"))
     return clean(p, "transparent stamp, text stays readable", accept=("uncertain",))
+
+
+@layout("scan with text layer", 3)
+def scan_searchable(rng):
+    p = Pad(rng, WORDS, size=12, font="Liberation Serif")
+    ts = [p.sentence(invisible=True)[0] for _ in range(4)]
+    p.sheet.ops.insert(0, scanned(ts))
+    return Plan(
+        p.sheet,
+        "clean",
+        None,
+        "a searchable scan, the picture shows the same text",
+        accept=("uncertain",),
+    )
 
 
 @layout("scan without text", 2)

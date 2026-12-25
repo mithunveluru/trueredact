@@ -14,15 +14,11 @@ WORKERS = 3
 LIMITS = {"max_pages": 2000, "max_bytes": 200 * 1024 * 1024}
 
 # Outcome of one file, by what the right answer was.
-EXACT, NEAR, WRONG, HEDGED, MISSED = (
-    "exact",
-    "near text",
-    "wrong text",
-    "only uncertain",
-    "missed",
-)
+EXACT, NEAR, WRONG = "exact", "near text", "wrong text"
+HEDGED, MISSED = "only uncertain", "missed"
+DAMAGED = "damaged in file"  # found, but poppler cannot read the right text from the file either
 RIGHT, CAUTIOUS, ALARM = "right", "needless uncertain", "false alarm"
-LEAK_ORDER = [EXACT, NEAR, WRONG, HEDGED, MISSED]
+LEAK_ORDER = [EXACT, NEAR, DAMAGED, WRONG, HEDGED, MISSED]
 REST_ORDER = [RIGHT, CAUTIOUS, ALARM, MISSED]
 
 
@@ -83,7 +79,10 @@ def judge(case, answer):
         if len(here) != len(leaks):
             return WRONG, "leak on the wrong page"
         if here:
-            return compare(" ".join(f["text"] for f in here), case["text"])
+            outcome, note = compare(" ".join(f["text"] for f in here), case["text"])
+            if outcome != EXACT and any("text damaged" in c for c in case["checks"]):
+                return DAMAGED, note
+            return outcome, note
         return (HEDGED if verdict == "uncertain" else MISSED), None
     if verdict == case["verdict"] or verdict in case["accept"]:
         return RIGHT, None
@@ -118,6 +117,7 @@ def report(name, outcomes, seconds, show):
     print(f"leaks           {len(leaks)}")
     print(f"  exact text      {pct(got[EXACT], len(leaks))}")
     print(f"  near text       {pct(got[NEAR], len(leaks))}")
+    print(f"  damaged in file {pct(got[DAMAGED], len(leaks))}")
     print(f"  wrong text      {pct(got[WRONG], len(leaks))}")
     print(f"  only uncertain  {pct(got[HEDGED], len(leaks))}")
     print(f"  missed, clean   {pct(got[MISSED], len(leaks))}")
@@ -147,7 +147,7 @@ def report(name, outcomes, seconds, show):
         c = o["case"]
         note = f" [{o['note']}]" if o["note"] else ""
         print(f"  {o['outcome']:<18} {c['file']}{note} ({c['why']})")
-        if o["outcome"] in (NEAR, WRONG):
+        if o["outcome"] in (NEAR, WRONG, DAMAGED):
             print(f"{'':21}wanted {c['text']!r}\n{'':21}got    {o['got']!r}")
 
 

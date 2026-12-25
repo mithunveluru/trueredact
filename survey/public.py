@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import time
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -50,6 +51,7 @@ def run_public(src):
         answers = list(pool.map(scan, [CACHE / "public" / e["file"] for e in ready]))
     totals = {"leak": 0, "uncertain": 0, "clean": 0, "error": 0}
     pages = leak_pages = unsure_pages = 0
+    reviews = Counter()
     print(
         "\nfile, pages, verdict, seconds, pages with a leak and codes seen (never the text)"
     )
@@ -74,9 +76,17 @@ def run_public(src):
             f"{entry['file']}: {result['page_count']}, {result['verdict']}, "
             f"{answer['seconds']:.1f}, leak pages [{shown}] {' '.join(codes)}"
         )
+        if leaks:
+            judged = entry.get(
+                "review", {"leak_is": "not looked at yet", "why": "no review"}
+            )
+            reviews[judged["leak_is"]] += 1
+            print(f"    seen by eye: {judged['leak_is']}, {judged['why']}")
     print(f"\n=== public documents: {len(ready)} files, {pages} pages, "
           f"{time.perf_counter() - start:.0f} s")  # fmt: skip
     for name, count in totals.items():
         print(f"  {name:<10} {count}")
+    for name, count in reviews.items():
+        print(f"  files where the leak is {name}: {count}")
     print(f"  pages with a leak finding       {leak_pages}")
     print(f"  pages with an uncertain finding {unsure_pages}")

@@ -131,6 +131,12 @@ class Picture:
     kind: str = "picture"
 
 
+def scanned(lines):
+    """A scan that shows the given text lines, to go under an invisible text layer."""
+    shown = [[t.x, t.y, t.font, t.size, t.s] for t in lines]
+    return Picture((0, 0, 595, 842), "ocr:" + json.dumps(shown))
+
+
 @dataclass
 class Annot:
     """Added to the finished file. subtype is a PDF annotation subtype."""
@@ -167,13 +173,19 @@ class Sheet:
 
 @lru_cache
 def picture(look):
-    """PNG bytes. `scan:<text>` is a scanned page with no text layer."""
+    """PNG bytes. `scan:<text>` is a scanned page, `ocr:<lines>` one with known places."""
     if look.startswith("scan:"):
         im = Image.new("L", (1240, 1754), 250)
         draw = ImageDraw.Draw(im)
         face = ImageFont.truetype(FONTS["Liberation Serif"], 34)
         for n, line in enumerate(look[5:].split("\n")):
             draw.text((150, 160 + 60 * n), line, fill=25, font=face)
+    elif look.startswith("ocr:"):
+        im = Image.new("L", (1240, 1754), 250)
+        draw, zoom = ImageDraw.Draw(im), 1240 / 595
+        for x, y, font, size, line in json.loads(look[4:]):
+            face = ImageFont.truetype(FONTS[font], size * zoom)
+            draw.text((x * zoom, y * zoom), line, fill=25, font=face, anchor="ls")
     elif look == "black":
         im = Image.new("RGB", (16, 16), (0, 0, 0))
     elif look == "white":
@@ -366,6 +378,7 @@ def with_cairo(sheet):
             c.set_source_rgba(*op.color, op.alpha)
             c.set_line_width(op.width)
             c.set_line_cap(op.cap)
+            c.new_path()  # drawing text leaves a starting point behind
             for point in op.points:
                 c.line_to(*point)
             c.stroke()
@@ -425,6 +438,7 @@ def with_fpdf2(sheet):
             with pdf.local_context(stroke_opacity=op.alpha):
                 pdf.set_draw_color(*whole(op.color))
                 pdf.set_line_width(op.width)
+                pdf._out(f"{op.cap} J")  # its own default sticks out at both ends
                 pdf.polyline(op.points)
         elif op.kind == "picture":
             x0, y0, x1, y1 = op.box
@@ -597,8 +611,10 @@ def can_draw(name, sheet):
             return False
         if op.kind == "rect" and op.radius and name in ("hand written", "pdf-lib"):
             return False
-        if op.kind == "line" and op.cap and name == "fpdf2":
-            return False
+        if op.kind == "line" and len(op.points) > 2 and name == "pdf-lib":
+            return False  # it draws loose pieces with open corners
+        if op.kind == "text" and op.font.startswith("Droid") and name == "pdf-lib":
+            return False  # the whole font would have to go into every file
         if op.kind == "text" and op.invisible and name in ("Cairo", "pdf-lib"):
             return False
         if op.kind == "text" and name == "hand written":

@@ -131,7 +131,7 @@ def tex_source(doc, probe, inline, boxes, engine):
             doc.font, rf"\renewcommand{{\rmdefault}}{{{doc.font}}}"
         )
     else:
-        script = {"ar": "Arabic", "hi": "Devanagari"}.get(doc.lang)
+        script = {"hi": "Devanagari"}.get(doc.lang)
         options = [f"Script={script}"] if script else []
         if engine == "lualatex" and script:
             options.append("Renderer=HarfBuzz")
@@ -154,12 +154,12 @@ def tex_source(doc, probe, inline, boxes, engine):
         rf"\begin{{document}}\fontsize{{{doc.size}bp}}{{{doc.size * 1.4:.1f}bp}}\selectfont",
     ]
     look = {
-        "cover": r"\cover{%s}",
+        "cover": r"\leavevmode\cover{%s}",
         "same": r"\colorbox{black}{\textcolor{black}{%s}}",
         "yellow": r"\colorbox{yellow}{%s}",
         "dark": r"\colorbox{black}{\textcolor{white}{%s}}",
-        "strike": r"\barred{0.6ex}{%s}",
-        "under": r"\barred{-2pt}{%s}",
+        "strike": r"\leavevmode\barred{0.6ex}{%s}",
+        "under": r"\leavevmode\barred{-2pt}{%s}",
     }
     for paragraph in doc.paragraphs:
         line = []
@@ -175,8 +175,6 @@ def tex_source(doc, probe, inline, boxes, engine):
             else:
                 line.append(esc(run[0]))
         body = "".join(line)
-        if doc.rtl:
-            body = rf"\TeXXeTstate=1 \leavevmode\beginR {body}\endR"
         out.append(body + "\n")
     for (x0, y0, x1, y1), fill in boxes:
         out.append(

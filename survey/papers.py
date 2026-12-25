@@ -77,7 +77,7 @@ EVERY = ["Chrome", "WeasyPrint", "pdfTeX", "XeTeX", "LuaTeX", "tectonic", "Typst
 CAN = {
     "ligatures": EVERY,
     "cyrillic": [p for p in EVERY if p not in ("pdfTeX", "dvips", "tectonic")],
-    "arabic": ["Chrome", "WeasyPrint", "XeTeX", "Typst", "LibreOffice Writer"],
+    "arabic": ["Chrome", "WeasyPrint", "Typst", "LibreOffice Writer"],
     "hindi": ["Chrome", "WeasyPrint", "XeTeX", "LuaTeX", "Typst", "LibreOffice Writer"],
     "chinese": ["Chrome", "WeasyPrint", "XeTeX", "Typst", "LibreOffice Writer"],
     "japanese": ["Chrome", "WeasyPrint", "LuaTeX", "Typst", "LibreOffice Draw"],
