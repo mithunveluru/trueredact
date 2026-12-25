@@ -163,7 +163,7 @@ def _write_report(label: str, write, path: str) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    # Warnings are cosmetic font noise on 3.26% of pages
+    # MuPDF font warnings are cosmetic; -v restores them
     if not getattr(args, "verbose", False):
         pymupdf.TOOLS.mupdf_display_warnings(False)
 
