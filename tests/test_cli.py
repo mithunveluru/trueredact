@@ -449,3 +449,183 @@ def test_verbose_lists_clean_pages_and_plain_output_does_not(pdf, capsys):
 
     main(["scan", path, "-v"])
     assert "ok    page 1" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ fixed copy
+
+
+def partly_fixable():
+    """A leak that can be taken out, then one on a page that stops making sense."""
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    page = doc.new_page()
+    page.insert_text((60, 70), "Ingrid Solberg", fontsize=12)
+    page.draw_rect((50, 55, 200, 76), color=None, fill=(0, 0, 0))
+    page.clean_contents()
+    (xref,) = page.get_contents()
+    doc.update_stream(xref, doc.xref_stream(xref) + b" (((( << 1 2 [")
+    return doc.tobytes()
+
+
+def words(path):
+    with pymupdf.open(path) as doc:
+        return "\n".join(page.get_text() for page in doc)
+
+
+def test_fix_writes_a_copy_without_the_hidden_text(leaky, tmp_path, capsys):
+    before = (tmp_path / "bad.pdf").read_bytes()
+    assert main(["fix", leaky]) == EXIT_CLEAN
+    out = capsys.readouterr().out
+    copy = tmp_path / "bad-fixed.pdf"
+    assert fx.SECRET not in words(copy)
+    assert main(["scan", str(copy)]) == EXIT_CLEAN
+    assert (tmp_path / "bad.pdf").read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["bad-fixed.pdf", "bad.pdf"]
+
+    assert f"page 1: {fx.SECRET!r}" in out, "it must say what was removed"
+    for check in (
+        "A new check finds no hidden text in the fixed places",
+        "The removed words are no longer in the file",
+        "All other text is still there",
+    ):
+        assert f"passed  {check}" in out
+    assert "names that were never covered" in out
+    assert str(copy) in out
+
+
+@pytest.mark.parametrize("name", ["bad.pdf", "bad.PDF", "bad"])
+def test_the_copy_is_named_after_the_file(pdf, tmp_path, name):
+    main(["fix", pdf(name, fx.fake_redacted())])
+    assert (tmp_path / "bad-fixed.pdf").exists()
+
+
+@pytest.mark.parametrize("form", ["file", "dangling link"])
+def test_fix_never_overwrites_an_existing_file(leaky, tmp_path, capsys, form):
+    target = tmp_path / "bad-fixed.pdf"
+    if form == "file":
+        target.write_bytes(b"mine")
+    else:
+        target.symlink_to(tmp_path / "elsewhere.pdf")
+    assert main(["fix", leaky]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert "already exists" in captured.err and "bad-fixed.pdf" in captured.err
+    if form == "file":
+        assert target.read_bytes() == b"mine"
+    assert not (tmp_path / "elsewhere.pdf").exists()
+
+
+def test_fix_with_nothing_to_remove_writes_nothing(pdf, tmp_path, capsys):
+    assert main(["fix", pdf("good.pdf", fx.clean())]) == EXIT_CLEAN
+    out = capsys.readouterr().out
+    assert "no copy was made" in out
+    assert [p.name for p in tmp_path.iterdir()] == ["good.pdf"]
+
+
+def test_fix_leaves_uncertain_places_unless_they_are_named(pdf, tmp_path, capsys):
+    path = pdf("maybe.pdf", fx.photo_over_text())
+    assert main(["fix", path]) == EXIT_UNCERTAIN
+    out = capsys.readouterr().out
+    assert "p1-1" in out and "--include" in out
+    assert not (tmp_path / "maybe-fixed.pdf").exists()
+
+    assert main(["fix", path, "--include", "p1-1"]) == EXIT_CLEAN
+    assert (tmp_path / "maybe-fixed.pdf").exists()
+
+
+def test_fix_with_an_unknown_place_says_so(leaky, tmp_path, capsys):
+    assert main(["fix", leaky, "--include", "p9-9"]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "p9-9" in err and "unexpected" not in err
+    assert not (tmp_path / "bad-fixed.pdf").exists()
+
+
+def test_a_partly_fixed_copy_says_that_text_is_still_there(tmp_path, capsys):
+    path = tmp_path / "form.pdf"
+    path.write_bytes(partly_fixable())
+    assert main(["fix", str(path)]) == EXIT_LEAK
+    out = capsys.readouterr().out
+    assert not (tmp_path / "form-fixed.pdf").exists()
+    copy = tmp_path / "form-partly-fixed.pdf"
+    assert fx.SECRET not in words(copy)
+    assert "TEXT IS STILL IN THE NEW COPY" in out
+    assert "by hand" in out
+    assert str(copy) in out
+
+
+@pytest.mark.parametrize("failed", ["rescan", "text_gone", "neighbours_kept"])
+def test_a_copy_that_fails_a_check_is_not_written(
+    leaky, tmp_path, capsys, monkeypatch, failed
+):
+    checks = dict.fromkeys(("rescan", "text_gone", "neighbours_kept"), True)
+    answer = {
+        "ok": False,
+        "data": None,
+        "removed": [],
+        "checks": {**checks, failed: False},
+        "manual": ["p1-1"],
+        "notes": [],
+    }
+    monkeypatch.setattr(cli.Session, "fix", lambda self, include: answer)
+    assert main(["fix", leaky]) == EXIT_LEAK
+    out = capsys.readouterr().out
+    assert "FAILED" in out and "no copy was made" in out
+    assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
+
+
+def test_fix_tells_about_a_signature(leaky, capsys, monkeypatch):
+    real = cli.Session.fix
+    monkeypatch.setattr(
+        cli.Session,
+        "fix",
+        lambda self, include: {
+            **real(self, include),
+            "notes": ["signature", "marks_left"],
+        },
+    )
+    main(["fix", leaky])
+    out = capsys.readouterr().out
+    assert "signature no longer matches" in out
+    assert "removal marks had no text under them" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no such file modes there")
+def test_the_copy_is_no_more_open_than_the_file(leaky, tmp_path):
+    os.chmod(leaky, 0o600)
+    main(["fix", leaky])
+    assert (tmp_path / "bad-fixed.pdf").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_copy_that_cannot_be_written_in_full_is_removed(
+    leaky, tmp_path, capsys, monkeypatch
+):
+    def full_disk(fd, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cli.os, "write", full_disk)
+    assert main(["fix", leaky]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "No space left" in err and "Traceback" not in err
+    assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
+
+
+@pytest.mark.parametrize("data", [b"", b"not a pdf" * 50, fx.encrypted()])
+def test_fix_on_a_file_that_cannot_be_read(pdf, tmp_path, capsys, data):
+    assert main(["fix", pdf("x.pdf", data)]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: ") and "Traceback" not in captured.err
+    assert [p.name for p in tmp_path.iterdir()] == ["x.pdf"]
+
+
+def test_no_answer_ever_promises_safety(leaky, pdf, capsys):
+    main(["fix", leaky])
+    main(["fix", pdf("good.pdf", fx.clean())])
+    main(["fix", pdf("maybe.pdf", fx.photo_over_text())])
+    out = capsys.readouterr().out.lower()
+    for word in ("safe", "secure", "guarantee", "100 percent"):
+        assert word not in out
+
+
+def test_control_characters_cannot_steer_the_terminal(pdf, capsys):
+    main(["scan", pdf("a\x1b[2Jb\x9b.pdf", fx.clean())])
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x9b" not in out
+    assert "a\\x1b[2Jb\\x9b.pdf" in out

@@ -8,6 +8,9 @@ import argparse
 import errno
 import io
 import os
+import re
+import shlex
+import stat
 import sys
 import traceback
 from collections.abc import Callable, Sequence
@@ -21,6 +24,7 @@ from .core.detector import detect_document
 from .core.extractor import extract_document
 from .core.loader import DEFAULT_MAX_FILE_SIZE_MB, DEFAULT_MAX_PAGES, LoadError, load
 from .core.models import Finding, ScanReport, Verdict
+from .session import EngineError, Session
 
 EXIT_CLEAN = 0
 EXIT_LEAK = 1
@@ -43,7 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             f"exit codes: {EXIT_CLEAN} no leak found, {EXIT_LEAK} leak found, "
             f"{EXIT_ERROR} scan could not run, {EXIT_UNCERTAIN} no leak found but "
-            f"some pages could not be audited, {EXIT_STOPPED} stopped with Ctrl+C"
+            f"some pages could not be audited, {EXIT_STOPPED} stopped with Ctrl+C. "
+            f"fix uses the same numbers for what is left: {EXIT_LEAK} means hidden text "
+            f"is still there."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -71,6 +77,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="store_true",
         help="list every page, including clean ones, and show full tracebacks",
+    )
+
+    fix = sub.add_parser(
+        "fix", help="write a copy of a PDF with the text under the boxes removed"
+    )
+    fix.add_argument("pdf", help="path to the PDF file, which is never changed")
+    fix.add_argument(
+        "--include",
+        metavar="PLACE",
+        action="append",
+        default=[],
+        help="also remove this place that could not be decided, such as p2-1. "
+        "Can be used more than once",
+    )
+    fix.add_argument(
+        "--max-pages",
+        type=int,
+        default=DEFAULT_MAX_PAGES,
+        help=f"refuse documents longer than this (default: {DEFAULT_MAX_PAGES})",
+    )
+    fix.add_argument(
+        "--max-file-size-mb",
+        type=int,
+        default=DEFAULT_MAX_FILE_SIZE_MB,
+        help=f"refuse files larger than this (default: {DEFAULT_MAX_FILE_SIZE_MB})",
+    )
+    fix.add_argument(
+        "-v", "--verbose", action="store_true", help="show full tracebacks"
     )
 
     ui = sub.add_parser(
@@ -165,6 +199,10 @@ def render_summary(report: ScanReport, *, verbose: bool) -> str:
     return "\n".join(lines)
 
 
+# Text from a file or its name could otherwise clear or recolour the terminal
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
 def _say(text: str = "", *, error: bool = False) -> None:
     """Print and flush. A reader that went away, as in `| head`, changes nothing:
     the reports are still written and the exit code still carries the verdict."""
@@ -173,7 +211,7 @@ def _say(text: str = "", *, error: bool = False) -> None:
         return
     try:
         if text:
-            print(text, file=stream)
+            print(_CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", text), file=stream)
         stream.flush()
     except OSError as exc:
         # Python flushes again on exit, so the broken stream needs a working target
@@ -305,6 +343,179 @@ def _run_scan(args: argparse.Namespace) -> int:
     return EXIT_CLEAN
 
 
+_BY_HAND = (
+    "Taking it out here would damage what is around it. Remove it by hand, "
+    "in the program that made the PDF."
+)
+_CHECKS = {
+    "rescan": "A new check finds no hidden text in the fixed places",
+    "text_gone": "The removed words are no longer in the file",
+    "neighbours_kept": "All other text is still there",
+}
+_NOTES = {
+    "signature": "This PDF was signed. The signature no longer matches the fixed copy.",
+    "marks_left": "Some removal marks had no text under them. "
+    "They are still there as marks.",
+}
+_NOT_CHECKED = {
+    "pictures": "text inside pictures",
+    "attachments": "attached files",
+    "properties": "document properties",
+    "uncovered_names": "names that were never covered",
+}
+
+
+def _places(findings: Sequence[dict]) -> list[str]:
+    return [
+        f"  page {f['page']}: {f['text']!r}" if f["text"] else f"  page {f['page']}"
+        for f in findings
+    ]
+
+
+def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str:
+    """What happened to each place, in the words the window uses."""
+    removed, manual = set(answer["removed"]), set(answer["manual"])
+    findings = result["findings"]
+    gone = [f for f in findings if f["id"] in removed]
+    by_hand = [f for f in findings if f["id"] in manual]
+    unsure = [
+        f
+        for f in findings
+        if f["verdict"] == "uncertain" and f["id"] not in removed | manual
+    ]
+
+    lines = [f"fixing {pdf} ({result['page_count']} page(s))", ""]
+    if gone:
+        lines += [f"removed from {len(gone)} place(s):", *_places(gone), ""]
+    if gone or by_hand:
+        lines.append("checked the new copy:")
+        for name, words in _CHECKS.items():
+            lines.append(
+                f"  {'passed' if answer['checks'][name] else 'FAILED'}  {words}"
+            )
+        lines.append("")
+    if by_hand:
+        where = "THE NEW COPY" if target else "THE FILE"
+        lines += [
+            f"TEXT IS STILL IN {where}, in {len(by_hand)} place(s):",
+            *_places(by_hand),
+            _BY_HAND,
+            "",
+        ]
+    if unsure:
+        lines.append(f"not changed, could not be decided, {len(unsure)} place(s):")
+        for finding, place in zip(unsure, _places(unsure), strict=True):
+            lines.append(f"{place}  [{finding['id']}] {finding['reason']}")
+        lines.append("Look at them yourself.")
+        options = "".join(f" --include {f['id']}" for f in unsure if f["fixable"])
+        if options:
+            lines.append(
+                f"To remove them too: trueredact fix {shlex.quote(pdf)}{options}"
+            )
+        lines.append("")
+    lines += [f"note: {_NOTES[code]}" for code in answer["notes"]]
+    skipped = ", ".join(_NOT_CHECKED[code] for code in result["not_checked"])
+    lines.append(f"Still check yourself: {skipped}.")
+    if target is None:
+        if not gone and not by_hand:
+            lines.append("No hidden text was found that could be removed.")
+        lines.append("So no copy was made.")
+    return "\n".join(lines)
+
+
+def _write_copy(data: bytes, target: Path, original: str) -> None:
+    """Create `target`, never replace it, and leave nothing behind on failure."""
+    # As closed to other users as the original is
+    mode = stat.S_IMODE(os.stat(original).st_mode) & 0o666 | 0o200
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(target, flags, mode)
+    try:
+        try:
+            rest = memoryview(data)
+            while rest:
+                rest = rest[os.write(fd, rest) :]
+        finally:
+            os.close(fd)
+    except BaseException:
+        target.unlink()
+        raise
+
+
+def _run_fix(args: argparse.Namespace) -> int:
+    limits = {
+        "max_pages": args.max_pages,
+        "max_file_size_mb": args.max_file_size_mb,
+    }
+    try:
+        # Gives the same messages as scan
+        load(args.pdf, **limits).close()
+        path = Path(args.pdf)
+        session = Session(
+            path.read_bytes(),
+            max_pages=args.max_pages,
+            max_bytes=args.max_file_size_mb * 1024 * 1024,
+        )
+    except (LoadError, EngineError) as exc:
+        _say(f"error: {exc}", error=True)
+        return EXIT_ERROR
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read {args.pdf}: {exc}", error=True)
+        return EXIT_ERROR
+
+    try:
+        for page in range(1, session.info()["page_count"] + 1):
+            session.scan_page(page)
+        result = session.result()
+        known = {f["id"] for f in result["findings"]}
+        if unknown := [name for name in args.include if name not in known]:
+            _say(
+                f"error: there is no place called {', '.join(unknown)} in this file, "
+                "run fix without --include to see the names",
+                error=True,
+            )
+            return EXIT_ERROR
+        answer = session.fix(args.include)
+
+        target = None
+        if answer["data"] is not None:
+            kind = "fixed" if answer["ok"] else "partly-fixed"
+            name = path.stem if path.suffix.lower() == ".pdf" else path.name
+            target = path.with_name(f"{name}-{kind}.pdf")
+        summary = render_fix(args.pdf, result, answer, target)
+    except Exception as exc:  # noqa: BLE001 - never show a raw traceback by default
+        if args.verbose:
+            traceback.print_exc()
+        _say(f"error: unexpected {type(exc).__name__}: {exc}", error=True)
+        _say("re-run with -v for a full traceback", error=True)
+        return EXIT_ERROR
+    finally:
+        session.close()
+
+    if target is not None:
+        try:
+            _write_copy(answer["data"], target, args.pdf)
+        except FileExistsError:
+            _say(
+                f"error: {target} already exists and was not changed. "
+                "Move or rename it, then run this again",
+                error=True,
+            )
+            return EXIT_ERROR
+        except OSError as exc:
+            _say(f"error: could not write {target}: {exc.strerror}", error=True)
+            return EXIT_ERROR
+    _say(summary)
+    if target is not None:
+        _say(f"wrote {target}")
+        _say("The original file was not changed.")
+
+    removed = set(answer["removed"])
+    left = {f["verdict"] for f in result["findings"] if f["id"] not in removed}
+    if "leak" in left:
+        return EXIT_LEAK
+    return EXIT_UNCERTAIN if left else EXIT_CLEAN
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         # Escape what the terminal cannot show, rather than crash on it
@@ -317,7 +528,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not getattr(args, "verbose", False):
             pymupdf.TOOLS.mupdf_display_warnings(False)
 
-        return _run_ui(args) if args.command == "ui" else _run_scan(args)
+        run = {"ui": _run_ui, "fix": _run_fix, "scan": _run_scan}[args.command]
+        return run(args)
     except KeyboardInterrupt:
         _say("stopped, the check was not finished", error=True)
         return EXIT_STOPPED
