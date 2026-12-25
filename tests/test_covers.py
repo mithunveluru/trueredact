@@ -490,6 +490,18 @@ def test_a_busy_picture_over_text_is_uncertain():
     assert "does not prove" in finding.reason
 
 
+@pytest.mark.parametrize("size", [20, 120, 300])
+def test_letters_of_any_size_show_through_a_thin_tint(size):
+    """The outline of a large letter is a small part of its area, like noise."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((40, 400), "71", fontsize=size)
+    page.draw_rect(
+        (20, 100, 590, 480), color=None, fill=(0.8, 0.2, 0.2), fill_opacity=0.3
+    )
+    assert answer(doc.tobytes()) == []
+
+
 def test_a_transparent_stamp_over_text_hides_nothing():
     assert answer(under_picture("stamp")) == []
 
