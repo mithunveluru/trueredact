@@ -2,6 +2,8 @@
 
     python -m survey                    build if needed, then run both generated sets
     python -m survey --set tuning       one set
+    python -m survey --fix              fixed copies of the tuning set, attacked afterwards
+    python -m survey --set final --final-run    the one last run, totals only
     python -m survey --public           false alarms on official public documents
     python -m survey --help             everything else
 

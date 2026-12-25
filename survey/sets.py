@@ -1,4 +1,4 @@
-"""The two generated sets: seed, module with sheets, module with typeset documents."""
+"""The generated sets: seed, module with sheets, module with typeset documents."""
 
 import hashlib
 from pathlib import Path
@@ -6,12 +6,16 @@ from pathlib import Path
 SETS = {
     "tuning": (20261, "layouts", "papers"),
     "holdout": (70919, "holdout", "holdout"),
+    "final": (418803, "final", "final"),
 }
+FROZEN = ""
+"""Hash of the final set's expected answers, taken before any engine ran on it."""
 
 
 def fingerprint(name):
     """Changes when anything that shapes the set changes."""
     here = Path(__file__).parent
-    names = {"build", "docs", "draw", "page", "layouts", "papers", *SETS[name][1:]}
-    files = [here / f"{n}.py" for n in sorted(names)] + [here / "pdflib.cjs"]
+    names = {"build", "docs", "draw", "page", "place", "layouts", "papers"}
+    files = [here / f"{n}.py" for n in sorted(names | set(SETS[name][1:]))]
+    files.append(here / "pdflib.cjs")
     return hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()

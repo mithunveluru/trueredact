@@ -11,6 +11,7 @@ import random
 import shutil
 import subprocess
 import tempfile
+from ast import literal_eval
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -186,6 +187,18 @@ def picture(look):
         for x, y, font, size, line in json.loads(look[4:]):
             face = ImageFont.truetype(FONTS[font], size * zoom)
             draw.text((x * zoom, y * zoom), line, fill=25, font=face, anchor="ls")
+    elif look.startswith("bars:"):  # a scan of a page redacted with printed codes
+        lines, bars, codes = literal_eval(look[5:])
+        im = Image.new("L", (1240, 1754), 250)
+        draw, zoom = ImageDraw.Draw(im), 1240 / 595
+        for bar in bars:
+            draw.rectangle([v * zoom for v in bar], fill=5)
+        for shade, group in ((25, lines), (245, codes)):
+            for x, y, font, size, line in group:
+                face = ImageFont.truetype(FONTS[font], size * zoom)
+                draw.text(
+                    (x * zoom, y * zoom), line, fill=shade, font=face, anchor="ls"
+                )
     elif look == "black":
         im = Image.new("RGB", (16, 16), (0, 0, 0))
     elif look == "white":

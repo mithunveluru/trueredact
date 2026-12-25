@@ -11,13 +11,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
-from PIL import Image
+from PIL import Image, ImageChops
 
-from . import CACHE, docs, draw
+from . import CACHE, docs, draw, place, verify
+from .place import flat
 from .sets import SETS, fingerprint
 
 STAMPING = threading.Lock()  # pdf-lib answers one job at a time, PyMuPDF has no threads
@@ -34,7 +35,9 @@ def marks(kind, parts, size, rng, script):
             box = (x0 - px, y0 - py, x1 + px, y1 + py)
             mid = (y0 + y1) / 2
             hidden.append((x0, y0, x1, y1))
-            if kind in ("black", "white", "applied"):
+            if callable(kind):
+                ops += kind(box, (x0, y0, x1, y1), rng)
+            elif kind in ("black", "white", "applied"):
                 ops.append(
                     draw.Rect(box, draw.WHITE if kind == "white" else draw.BLACK)
                 )
@@ -80,10 +83,6 @@ def apply_redactions(data, ops):
 # Independent checks, with poppler ------------------------------------------
 
 
-def flat(s):
-    return re.sub(r"[\s\u00ad\u200b-\u200f]", "", unicodedata.normalize("NFKC", s))
-
-
 def reading(data, text):
     """How well poppler, a second opinion, can read the hidden text from the file."""
     out = subprocess.run(
@@ -118,8 +117,12 @@ class Folder:
         shutil.rmtree(self.path, ignore_errors=True)
         self.path.mkdir(parents=True)
         self.cases = []
+        self.kept = {}
+        """What the checks of the final set need again after a rewrite."""
 
-    def add(self, data, plan, producer, page=1, extra="", hide=()):
+    def add(self, data, plan, producer, page=1, extra="", hide=(), where=(), bare=None):
+        """`where` are the boxes of the text the answer is about, `bare` the page
+        with that text and no cover."""
         checks = []
         if plan.verdict == "leak":
             stored = reading(data, plan.text)
@@ -129,15 +132,21 @@ class Folder:
                 checks.append("hidden area is not flat")
         if plan.verdict == "clean" and hide and looks_hidden(data, hide):
             checks.append("text cannot be seen")
+        if not where and plan.verdict == "leak":
+            where = place.in_file(data, plan.text, page)
         slug = re.sub(r"\W+", "-", f"{producer} {plan.style}").strip("-").lower()
         name = f"{len(self.cases):04d}-{slug}.pdf"
         (self.path / name).write_bytes(data)
+        if self.name == "final":
+            self.kept[name] = (where, bare)
+            checks += verify.doubts(plan, data, page, *self.kept[name])
         self.cases.append(
             {
                 "file": name, "set": self.name, "producer": producer, "style": plan.style,
                 "page": page, "verdict": plan.verdict, "accept": list(plan.accept),
                 "text": plan.text, "why": plan.why + extra, "code": plan.code,
                 "script": plan.script, "checks": checks,
+                "place": where if plan.verdict == "leak" else [],
             }
         )  # fmt: skip
 
@@ -155,24 +164,44 @@ def sheets(folder, module, rng):
                 turn += 1
                 backend = able[turn % len(able)]
                 data = draw.draw(backend, plan.sheet)
+                if plan.after:
+                    data = plan.after(data)
+                plain, bare = data, None
+                if folder.name == "final":
+                    bare = draw.draw(backend, plan.bare or verify.uncovered(plan))
                 hide = plan.hide
                 if plan.verdict == "leak" and hide and not looks_hidden(data, hide):
                     print(f"  not flat: {backend}, {style}")
-                page, extra = 1, ""
+                page, extra, crop, angle = 1, "", (0, 0, 0, 0), 0
                 change = turn % 11
                 if change == 1:
                     angle = rng.choice([90, 180, 270])
                     data, extra = draw.rotate(data, angle), f"; page turned by {angle}"
+                    bare = bare and draw.rotate(bare, angle)
                 elif change == 2:
-                    data, extra = draw.crop(data, 30, 20, 10, 40), "; cropped page"
-                elif change == 3:
+                    crop = (30, 20, 10, 40)
+                    data, extra = draw.crop(data, *crop), "; cropped page"
+                    bare = bare and draw.crop(bare, *crop)
+                elif change == 3 and not plan.after:
                     data, extra = draw.nest(data), "; content in nested forms"
-                elif change == 4 and "scan" not in style:
+                elif change == 4 and "scan" not in style and not plan.after:
                     front = draw.Sheet()
                     front.text(60, 90, "Cover sheet", "Liberation Sans", 14)
                     data = draw.join(draw.draw("ReportLab", front), data)
                     page, extra = 2, "; second page"
-                folder.add(data, plan, backend, page, extra)
+                boxes = plan.place
+                if not boxes and plan.text:
+                    boxes = place.on_sheet(plan.sheet, plan.text)
+                if not boxes and plan.text:
+                    wide, high = plan.sheet.size
+                    boxes = [
+                        (a * wide, b * high, c * wide, d * high)
+                        for a, b, c, d in place.in_file(plain, plan.text)
+                    ]
+                where = [
+                    place.displayed(b, plan.sheet.size, crop, angle) for b in boxes
+                ]
+                folder.add(data, plan, backend, page, extra, where=where, bare=bare)
 
 
 def papers(folder, module, rng, tmp):
@@ -186,8 +215,16 @@ def papers(folder, module, rng, tmp):
     ]
     with ThreadPoolExecutor(3) as pool:
         for made in pool.map(lambda job: typeset(*job), jobs):
-            for data, plan, extra, hide in made:
-                folder.add(data, plan, plan.producer, extra=extra, hide=hide)
+            for data, plan, extra, hide, where, bare in made:
+                folder.add(
+                    data,
+                    plan,
+                    plan.producer,
+                    extra=extra,
+                    hide=hide,
+                    where=where,
+                    bare=bare,
+                )
 
 
 def typeset(producer, plans, rng, tmp):
@@ -221,8 +258,9 @@ def typeset(producer, plans, rng, tmp):
 
     measured = [p for p in plans if p.mark]
     probes = convert([source(p.doc, True, p.inline, []) for p in measured])
-    ink = {}
+    ink, bare = {}, {}
     for plan, data in zip(measured, probes, strict=True):
+        bare[id(plan)] = data
         count = sum(
             not isinstance(r, str) for line in plan.doc.paragraphs for r in line
         )
@@ -242,9 +280,10 @@ def typeset(producer, plans, rng, tmp):
         sources.append(source(plan.doc, False, plan.inline, boxes))
     made = []
     for plan, data in zip(plans, convert(sources), strict=True):
-        hide = ()
+        hide, where = (), []
         if plan.mark:
             ops, hidden = ink[id(plan)]
+            where = [place.displayed(b, docs.A4) for b in hidden]
             if plan.mark == "applied":
                 with STAMPING:
                     data = apply_redactions(data, ops)
@@ -253,12 +292,30 @@ def typeset(producer, plans, rng, tmp):
                     data = draw.stamp(data, draw.Sheet(ops, docs.A4), plan.tool)
             if plan.mark not in ("redact", "half", "applied"):
                 hide = hidden
+            if plan.after:
+                with STAMPING:
+                    data = plan.after(data, hidden)
         extra = "" if plan.tool == "native" else f"; mark added with {plan.tool}"
         if plan.rewrite:
             data = draw.rewrite(data, plan.rewrite, tmp)
-        made.append((data, plan, extra, hide))
+        made.append((data, plan, extra, hide, where, bare.get(id(plan))))
     print(f"  {producer}: {len(plans)}", flush=True)
     return made
+
+
+def same_look(one, other, page):
+    """Whether two files show the same page, so places on one hold for the other."""
+    small = []
+    for data in (one, other):
+        out = subprocess.run(
+            ["pdftoppm", "-gray", "-cropbox", "-scale-to", "300", "-f", str(page), "-l", str(page), "-"],
+            input=data, capture_output=True, check=True,
+        ).stdout  # fmt: skip
+        small.append(Image.open(io.BytesIO(out)))
+    if small[0].size != small[1].size:
+        return False
+    far = ImageChops.difference(*small).histogram()
+    return sum(far[90:]) < 0.01 * small[0].width * small[0].height
 
 
 def rewrites(folder, tmp, every):
@@ -267,11 +324,12 @@ def rewrites(folder, tmp, every):
     originals = [
         c
         for c in folder.cases
-        if "annotation" not in c["style"] and "mark" not in c["style"]
+        if not re.search("annotation|mark|field|hidden layer", c["style"])
     ]
     for n, case in enumerate(originals[::every]):
         tool = tools[n % len(tools)]
-        data = draw.rewrite((folder.path / case["file"]).read_bytes(), tool, tmp)
+        original = (folder.path / case["file"]).read_bytes()
+        data = draw.rewrite(original, tool, tmp)
         name = f"{len(folder.cases):04d}-{tool.replace(' ', '-').lower()}-{case['file'][5:]}"
         (folder.path / name).write_bytes(data)
         stored = reading(data, case["text"]) if case["verdict"] == "leak" else "whole"
@@ -279,8 +337,16 @@ def rewrites(folder, tmp, every):
             print(f"  left out, {tool} dropped the hidden text of a file")
             continue
         checks = [] if stored == "whole" else [f"text {stored} for poppler"]
+        where = case["place"]
+        if where and not same_look(original, data, case["page"]):
+            where = place.in_file(data, case["text"], case["page"])
+        if case["file"] in folder.kept:
+            checks += verify.doubts(
+                SimpleNamespace(**case), data, case["page"], *folder.kept[case["file"]]
+            )
         folder.cases.append(
             case | {"file": name, "producer": f"{tool} rewrite", "checks": checks,
+                    "place": where,
                     "why": f"{case['why']}; rewritten from {case['producer']}"}
         )  # fmt: skip
 
@@ -294,7 +360,7 @@ def build(name):
     print(f"  sheets: {len(folder.cases)}", flush=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         papers(folder, importlib.import_module(f"survey.{paper_module}"), rng, tmp)
-        rewrites(folder, tmp, 7 if name == "tuning" else 6)
+        rewrites(folder, tmp, 6 if name == "holdout" else 7)
     manifest = {"fingerprint": fingerprint(name), "cases": folder.cases}
     (folder.path / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=1)

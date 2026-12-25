@@ -49,7 +49,8 @@ class DocPlan:
     inline: dict = field(default_factory=dict)
     """How the program itself styles a numbered part."""
     mark: str | None = None
-    """Kind of mark placed over every numbered part, see `marks` in build.py."""
+    """Kind of mark placed over every numbered part, see `marks` in build.py, or a
+    function that returns drawing operations."""
     tool: str = "native"
     """native: the same program draws the mark. Otherwise the library that stamps it on."""
     source: object = None
@@ -59,6 +60,8 @@ class DocPlan:
     script: str = "latin"
     code: str | None = None
     rewrite: str | None = None
+    after: object = None
+    """Work on the marked file, given the file and the measured boxes."""
 
 
 def _runs(doc, probe, style):

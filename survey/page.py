@@ -34,6 +34,14 @@ class Plan:
     """Libraries to use. Empty means a rotating choice."""
     code: str | None = None
     script: str = "latin"
+    place: list = field(default_factory=list)
+    """Boxes of the text the answer is about, when it cannot be found by its words."""
+    bare: Sheet | None = None
+    """The same text with nothing over it, when that is more than leaving out the marks."""
+    labels: list = field(default_factory=list)
+    """Text that belongs to the cover, not to the page under it."""
+    after: object = None
+    """Work on the finished file: form fields and layers."""
 
 
 class Pad:

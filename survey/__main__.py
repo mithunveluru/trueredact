@@ -7,8 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import CACHE, public, run
-from .sets import SETS, fingerprint
+from . import CACHE, fixed, public, run
+from .sets import FROZEN, SETS, fingerprint
 
 HERE = Path(__file__).parent
 
@@ -45,6 +45,8 @@ def stale(name):
     manifest = CACHE / name / "manifest.json"
     if not manifest.exists():
         return True
+    if name == "final":
+        return False  # frozen, so a change in the building code must not touch it
     return json.loads(manifest.read_text())["fingerprint"] != fingerprint(name)
 
 
@@ -61,18 +63,43 @@ def main():
     parser.add_argument(
         "--src", help="folder with another copy of the trueredact package"
     )
+    parser.add_argument(
+        "--final-run",
+        action="store_true",
+        help="allow the one run of the final set, after the engine is done",
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="fix every leak of the tuning set and check the new files",
+    )
     args = parser.parse_args()
+    if args.set == "final" and not args.final_run:
+        parser.error("the final set is for one final run, add --final-run to do it")
+    if args.set == "final" and (args.rebuild or args.show or args.fix):
+        parser.error("the final set is frozen and only gives totals")
     CACHE.mkdir(parents=True, exist_ok=True)
     if args.public:
         return public.run_public(args.src)
-    for name in SETS if args.set == "both" else [args.set]:
+    names = ["tuning", "holdout"] if args.set == "both" else [args.set]
+    for name in ["tuning"] if args.fix else names:
         if args.rebuild or stale(name):
             if args.rebuild:
                 shutil.rmtree(CACHE / "typeset", ignore_errors=True)
             subprocess.run(
                 [prepare(), "-m", "survey.build", name], cwd=HERE.parent, check=True
             )
-        run.run_set(CACHE / name, args.src, args.show or name != "holdout")
+        if args.fix:
+            fixed.run_fixes(CACHE / name, args.src)
+            if args.rebuild or not (CACHE / "attacks/manifest.json").exists():
+                subprocess.run(
+                    [prepare(), "-m", "survey.attacks"], cwd=HERE.parent, check=True
+                )
+            fixed.run_attacks(CACHE / "attacks", args.src)
+        elif name == "final":
+            run.run_final(CACHE / name, args.src, FROZEN)
+        else:
+            run.run_set(CACHE / name, args.src, args.show or name != "holdout")
 
 
 if __name__ == "__main__":

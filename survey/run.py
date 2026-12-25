@@ -10,6 +10,8 @@ from concurrent.futures import ProcessPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from .freeze import answers, frozen_cases
+
 WORKERS = 3
 LIMITS = {"max_pages": 2000, "max_bytes": 200 * 1024 * 1024}
 
@@ -17,6 +19,7 @@ LIMITS = {"max_pages": 2000, "max_bytes": 200 * 1024 * 1024}
 EXACT, NEAR, WRONG = "exact", "near text", "wrong text"
 HEDGED, MISSED = "only uncertain", "missed"
 DAMAGED = "damaged in file"  # found, but poppler cannot read the right text from the file either
+PLACED, STRAY, LOST = "right place", "also elsewhere", "wrong place"
 RIGHT, CAUTIOUS, ALARM = "right", "needless uncertain", "false alarm"
 LEAK_ORDER = [EXACT, NEAR, DAMAGED, WRONG, HEDGED, MISSED]
 REST_ORDER = [RIGHT, CAUTIOUS, ALARM, MISSED]
@@ -91,6 +94,32 @@ def judge(case, answer):
     return (CAUTIOUS if verdict == "uncertain" else MISSED), None
 
 
+def shared(a, b):
+    """Size of the common part of two boxes."""
+    wide = min(a[2], b[2]) - max(a[0], b[0])
+    high = min(a[3], b[3]) - max(a[1], b[1])
+    return max(wide, 0) * max(high, 0)
+
+
+def position(case, answer):
+    """Whether the reported boxes lie on the hidden text. None when nothing was reported."""
+    boxes = [
+        box
+        for f in answer.get("result", {}).get("findings", [])
+        if f["verdict"] == "leak" and f["page"] == case["page"]
+        for box in f["boxes"]
+    ]
+    if case["verdict"] != "leak" or not boxes:
+        return None
+    for place in case["place"]:
+        size = (place[2] - place[0]) * (place[3] - place[1])
+        if sum(shared(place, b) for b in boxes) < size / 3:
+            return LOST
+    if any(not any(shared(place, b) for place in case["place"]) for b in boxes):
+        return STRAY
+    return PLACED
+
+
 def table(title, rows, order):
     print(f"\n{title}")
     wide = max([len(k) for k in rows] + [8])
@@ -121,6 +150,10 @@ def report(name, outcomes, seconds, show):
     print(f"  wrong text      {pct(got[WRONG], len(leaks))}")
     print(f"  only uncertain  {pct(got[HEDGED], len(leaks))}")
     print(f"  missed, clean   {pct(got[MISSED], len(leaks))}")
+    placed = Counter(o["position"] for o in leaks if o["position"])
+    print(
+        f"  box position    {', '.join(f'{k} {placed[k]}' for k in (PLACED, STRAY, LOST))}"
+    )
     got = count["clean"]
     print(f"clean           {len(clean)}")
     print(f"  false alarms    {pct(got[ALARM], len(clean))}")
@@ -141,6 +174,9 @@ def report(name, outcomes, seconds, show):
             for o in group:
                 rows[o["case"][key]][o["outcome"]] += 1
             table(f"{title} by {key}", rows, order)
+    for o in outcomes:
+        if o["position"] in (STRAY, LOST):
+            print(f"  {o['position']:<18} {o['case']['file']} ({o['case']['why']})")
     bad = [o for o in outcomes if o["outcome"] not in (EXACT, RIGHT)]
     print(f"\nFiles to look at: {len(bad)}")
     for o in bad:
@@ -151,22 +187,47 @@ def report(name, outcomes, seconds, show):
             print(f"{'':21}wanted {c['text']!r}\n{'':21}got    {o['got']!r}")
 
 
+def outcome_of(case, answer):
+    outcome, note = judge(case, answer)
+    found = answer.get("result", {}).get("findings", [])
+    got = " ".join(f["text"] for f in found if f["verdict"] == "leak")
+    return {"case": case, "outcome": outcome, "note": note, "got": got,
+            "position": position(case, answer),
+            "codes": sorted({f["code"] for f in found}), "seconds": answer["seconds"]}  # fmt: skip
+
+
+def ask(folder, cases, src):
+    with ProcessPoolExecutor(WORKERS, initializer=use_source, initargs=(src,)) as pool:
+        return list(pool.map(scan, [folder / c["file"] for c in cases], chunksize=8))
+
+
 def run_set(folder, src, show):
     cases = json.loads((folder / "manifest.json").read_text())["cases"]
     start = time.perf_counter()
-    with ProcessPoolExecutor(WORKERS, initializer=use_source, initargs=(src,)) as pool:
-        answers = list(pool.map(scan, [folder / c["file"] for c in cases], chunksize=8))
-    outcomes = []
-    for case, answer in zip(cases, answers, strict=True):
-        outcome, note = judge(case, answer)
-        found = answer.get("result", {}).get("findings", [])
-        got = " ".join(f["text"] for f in found if f["verdict"] == "leak")
-        outcomes.append(
-            {"case": case, "outcome": outcome, "note": note, "got": got,
-             "codes": sorted({f["code"] for f in found}), "seconds": answer["seconds"]}
-        )  # fmt: skip
+    found = ask(folder, cases, src)
+    outcomes = [outcome_of(c, a) for c, a in zip(cases, found, strict=True)]
     report(folder.name, outcomes, time.perf_counter() - start, show)
     if show:
         path = folder.parent / f"results-{folder.name}.json"
         path.write_text(json.dumps(outcomes, ensure_ascii=False, indent=1))
         print(f"\nDetails in {path}")
+
+
+def run_final(folder, src, sealed):
+    """Totals only. Answers changed after the freeze give a second set of totals."""
+    now = json.loads((folder / "manifest.json").read_text())["cases"]
+    first = frozen_cases(folder, now, sealed)
+    print(
+        "This set is for one final run. After it, it no longer measures anything new."
+    )
+    start = time.perf_counter()
+    found = ask(folder, now, src)
+    seconds = time.perf_counter() - start
+    versions = [("final, answers as frozen", first)]
+    old, new = answers(first), answers(now)
+    changed = sum(old[file] != new[file] for file in old)
+    if changed:
+        versions.append((f"final, {changed} answers changed since", now))
+    for title, cases in versions:
+        outcomes = [outcome_of(c, a) for c, a in zip(cases, found, strict=True)]
+        report(title, outcomes, seconds, show=False)
