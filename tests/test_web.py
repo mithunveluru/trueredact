@@ -286,6 +286,7 @@ def test_a_link_out_of_the_folder_is_not_followed(app, page):
         (fx.encrypted(), "locked"),
         (b"%PDF-1.7\n" + bytes(range(256)) * 40, "damaged"),
     ],
+    ids=["empty", "not_pdf", "locked", "damaged"],
 )
 def test_a_file_that_cannot_be_checked_gives_its_code(page, data, code):
     status, _, body = page.post("/api/open", data)

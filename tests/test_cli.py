@@ -652,7 +652,11 @@ def test_a_copy_that_cannot_be_written_in_full_is_removed(
     assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
 
 
-@pytest.mark.parametrize("data", [b"", b"not a pdf" * 50, fx.encrypted()])
+@pytest.mark.parametrize(
+    "data",
+    [b"", b"not a pdf" * 50, fx.encrypted()],
+    ids=["empty", "not a pdf", "locked"],
+)
 def test_fix_on_a_file_that_cannot_be_read(pdf, tmp_path, capsys, data):
     assert main(["fix", pdf("x.pdf", data)]) == EXIT_ERROR
     captured = capsys.readouterr()
