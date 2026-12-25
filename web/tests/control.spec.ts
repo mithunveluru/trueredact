@@ -12,6 +12,18 @@ def _stuck(self, page):
     return _scan(self, page)
 Session.scan_page = _stuck`
 
+test('the page is on the screen while it is checked', async ({ page }) => {
+  await breakEngine(page, STUCK)
+  await page.goto('./')
+  await choose(page, pdf('ten_pages'))
+  await expect(page.locator('.page img')).toBeVisible()
+  await expect(page.getByText('Page 3 of 10').first()).toBeVisible()
+  // The preview moves on while page 3 keeps the engine busy. The drawn page has to stay.
+  await page.waitForTimeout(3000)
+  await expect(view(page, 'checking')).toBeVisible()
+  await expect(page.locator('.page img')).toBeVisible({ timeout: 100 })
+})
+
 test('cancel answers within a second, also on a page that never ends', async ({ page }) => {
   await breakEngine(page, STUCK)
   await page.goto('./')

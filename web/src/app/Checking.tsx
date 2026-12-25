@@ -11,6 +11,9 @@ export interface Progress {
   found: number
 }
 
+/** The check itself reports what goes wrong. A missing preview is no reason to stop. */
+const ignore = () => {}
+
 /** How long one page stays up, so pages can be recognised as they go by. */
 const PAGE_MS = 1200
 
@@ -68,7 +71,8 @@ export function Checking(props: {
             engine={props.engine}
             size={progress.info.pages[preview - 1]!}
             total={total}
-            onFail={() => {}}
+            hold
+            onFail={ignore}
           >
             <ScanLight share={share} />
           </PageImage>

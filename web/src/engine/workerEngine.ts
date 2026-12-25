@@ -66,6 +66,9 @@ export class WorkerEngine implements Engine {
     signal?.throwIfAborted()
     if ('problem' in info) throw new EngineProblem(info.problem)
     onOpen?.(info)
+    // Lets the screen ask for its first page before the scan takes the worker.
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    signal?.throwIfAborted()
     for (const { page } of info.pages) {
       const result = await this.call<PageResult>({ type: 'scan', page })
       signal?.throwIfAborted()

@@ -123,6 +123,13 @@ bdi {
   color: inherit;
 }
 
+main a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--carbon);
+}
+
 /* Text */
 
 h1 {

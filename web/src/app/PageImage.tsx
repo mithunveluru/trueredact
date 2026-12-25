@@ -12,24 +12,27 @@ export function PageImage(props: {
   copy?: Copy
   /** Drawn larger than it is shown, for a close look at one place. */
   zoom?: number
+  /** Keeps the last page up until the next one is drawn. Not for a page with marks on it. */
+  hold?: boolean
   onFail: (error: unknown) => void
   children?: ReactNode
 }) {
   const { t } = useI18n()
   const { engine, size, copy = 'original', zoom = 1, onFail } = props
   const frame = useRef<HTMLDivElement>(null)
-  const [image, setImage] = useState<{ page: number; url: string | null } | null>(null)
+  const [image, setImage] = useState<{ size: PageSize; url: string | null } | null>(null)
+  const request = useRef(size)
+  useEffect(() => {
+    request.current = size
+  }, [size])
   const { page } = size
 
   useEffect(() => {
     let current = true
-    let url: string | null = null
     const pixels = (frame.current?.clientWidth ?? 600) * Math.min(devicePixelRatio, 2) * zoom
     engine.renderPage(page, Math.round(Math.min(pixels, MAX_WIDTH)), copy).then(
       (blob) => {
-        if (!current) return
-        url = blob && URL.createObjectURL(blob)
-        setImage({ page, url })
+        if (current) setImage({ size: request.current, url: blob && URL.createObjectURL(blob) })
       },
       (error: unknown) => {
         if (current) onFail(error)
@@ -37,19 +40,28 @@ export function PageImage(props: {
     )
     return () => {
       current = false
-      if (url) URL.revokeObjectURL(url)
     }
   }, [engine, page, copy, zoom, onFail])
 
-  const drawn = image?.page === page ? image : null
+  useEffect(() => {
+    const url = image?.url
+    return () => {
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [image])
+
+  const drawn = image && (props.hold || image.size.page === page) ? image : null
+  const shown = drawn?.size ?? size
   return (
     <div
       ref={frame}
       className="sheet page"
-      style={{ aspectRatio: `${size.width} / ${size.height}` }}
+      style={{ aspectRatio: `${shown.width} / ${shown.height}` }}
       data-drawn={!!drawn}
     >
-      {drawn?.url && <img src={drawn.url} alt={t('page.label', { page, total: props.total })} />}
+      {drawn?.url && (
+        <img src={drawn.url} alt={t('page.label', { page: shown.page, total: props.total })} />
+      )}
       {drawn && !drawn.url && <p className="page-failed">{t('page.failed')}</p>}
       {props.children}
     </div>
