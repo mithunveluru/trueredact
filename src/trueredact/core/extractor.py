@@ -45,7 +45,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import pairwise
 from math import hypot, prod
@@ -261,6 +261,33 @@ def _glyphs(chars) -> list[tuple[str, tuple]]:
     return glyphs
 
 
+@dataclass(frozen=True, slots=True)
+class Glyph:
+    """One painted glyph. Its place in the list is its number in `Char.glyphs`."""
+
+    text: str
+    origin: Point
+    box: BBox
+    size: float
+    look: tuple
+    """Render mode, colour and opacity."""
+
+
+def painted_glyphs(page: pymupdf.Page) -> list[Glyph]:
+    """Every glyph of the page in paint order, spaces and hidden ones included."""
+    return [
+        Glyph(
+            text,
+            _point(raw[2]),
+            _bbox(raw[3]),
+            float(span["size"]),
+            (span["type"], span.get("color"), span.get("opacity")),
+        )
+        for span in page.get_texttrace()
+        for text, raw in _glyphs(span["chars"])
+    ]
+
+
 _LOW_LETTERS = frozenset("acemnorsuvwxz")
 _TAILS = frozenset("gjpqy,;()[]{}Q")
 
@@ -294,11 +321,27 @@ def _exact(ink, font_box: BBox, text: str, direction) -> bool:
     return ord(text[0]) >= 0x2E80 or ink[across + 2] - ink[across] < 0.97 * tall
 
 
-def _chars(glyphs, reading: _ReadingOrder, size: float, direction, fallback_line: int):
+def _chars(
+    glyphs, reading: _ReadingOrder, size: float, direction, fallback_line: int, first
+) -> list[Char]:
+    """The letters of one run. `first` is the number of its first glyph on the page."""
+    made: list[Char] = []
+    loose: tuple[int, ...] = ()
+    """Glyphs that are part of a neighbour, like the vowel sign of a cluster."""
+
+    def attach(number: int) -> None:
+        nonlocal loose
+        if made and not space:
+            made[-1] = replace(made[-1], glyphs=(*made[-1].glyphs, number))
+        else:
+            loose += (number,)
+
     straight = min(abs(direction[0]), abs(direction[1])) < 0.02
     space = False
     for index, (text, raw) in enumerate(glyphs):
         if not text.strip():
+            if not text:
+                attach(first + index)
             space = space or bool(text)
             continue
         origin = (float(raw[2][0]), float(raw[2][1]))
@@ -311,9 +354,11 @@ def _chars(glyphs, reading: _ReadingOrder, size: float, direction, fallback_line
                 # to left letters, where it reverses those inside a ligature
                 text = known[0]
             if not text:
+                attach(first + index)
                 continue
             order, line, space_before = known[2], known[3], known[4] or space
         elif reading.key(origin) in reading.rest:
+            attach(first + index)
             continue
         space = False
         corners = None
@@ -343,7 +388,12 @@ def _chars(glyphs, reading: _ReadingOrder, size: float, direction, fallback_line
                 box = _bbox(
                     (origin[0] + turn * down, box[1], origin[0] + turn * up, box[3])
                 )
-        yield Char(text, box, origin, space_before, order, line, corners)
+        numbers = (*loose, first + index)
+        loose = ()
+        made.append(
+            Char(text, box, origin, space_before, order, line, corners, numbers)
+        )
+    return made
 
 
 def _text_spans(page: pymupdf.Page):
@@ -356,12 +406,15 @@ def _text_spans(page: pymupdf.Page):
         if char[1] != -1
     )
     reading = _ReadingOrder(page, painted)
+    counted = 0
     for number, span in enumerate(trace, 1):
         glyphs = _glyphs(span["chars"])
+        first = counted
+        counted += len(glyphs)
         size = float(span["size"])
         direction = (float(span["dir"][0]), float(span["dir"][1]))
         chars = tuple(
-            _chars(glyphs, reading, size, direction, reading.last_line + number)
+            _chars(glyphs, reading, size, direction, reading.last_line + number, first)
         )
         if not chars:
             continue  # whitespace-only runs carry no recoverable secret
@@ -670,14 +723,16 @@ def _redactions(page: pymupdf.Page):
     test, since that is MuPDF behaviour rather than a guarantee we control).
     """
     for annot in page.annots(types=[pymupdf.PDF_ANNOT_REDACT]):
-        corners = annot.vertices or []
-        lines = [corners[i : i + 4] for i in range(0, len(corners) - 3, 4)]
-        if lines:
-            # One mark over several lines lists each line's own area
-            for line in lines:
-                yield union((x, y, x, y) for x, y in map(_point, line))
-        else:
-            yield _bbox(annot.rect)
+        yield from mark_areas(annot)
+
+
+def mark_areas(annot: pymupdf.Annot) -> list[BBox]:
+    """What one mark covers. Over several lines it lists each line's own area."""
+    corners = annot.vertices or []
+    lines = [corners[i : i + 4] for i in range(0, len(corners) - 3, 4)]
+    if lines:
+        return [union((x, y, x, y) for x, y in map(_point, line)) for line in lines]
+    return [_bbox(annot.rect)]
 
 
 def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:

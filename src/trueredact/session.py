@@ -8,6 +8,7 @@ import pymupdf
 
 from .core.detector import detect_page
 from .core.extractor import extract_page
+from .core.fixer import make_fixed_copy
 from .core.loader import LoadError, load_bytes
 from .core.models import Finding, Verdict
 
@@ -35,7 +36,9 @@ class Session:
             )
         except LoadError as exc:
             raise EngineError(exc.code, str(exc)) from exc
+        self._data = bytes(data)
         self._pages: dict[int, dict] = {}
+        self._found: dict[str, Finding] = {}
         self._saw_pictures = False
 
     def info(self) -> dict:
@@ -55,15 +58,16 @@ class Session:
             loaded = self._doc.load_page(page - 1)
             content = extract_page(loaded, page)
             self._saw_pictures = self._saw_pictures or bool(content.images)
-            findings = [
-                _finding_to_dict(f, loaded)
-                for f in detect_page(content)
-                if f.verdict is not Verdict.CLEAN
-            ]
+            found = [f for f in detect_page(content) if f.verdict is not Verdict.CLEAN]
+            findings = [_finding_to_dict(f, loaded) for f in found]
         except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
+            found = []
             findings = [_whole_page(page, "unreadable", f"{type(exc).__name__}: {exc}")]
         for index, finding in enumerate(findings, 1):
             finding["id"] = f"p{page}-{index}"
+        self._found |= {
+            entry["id"]: f for entry, f in zip(findings, found, strict=False)
+        }
         self._pages[page] = {
             "page": page,
             "verdict": _worst(findings),
@@ -86,6 +90,40 @@ class Session:
             "hidden_words": _hidden_words(findings),
             "findings": findings,
             "not_checked": self._not_checked(complete),
+        }
+
+    def fix(self, include: list[str]) -> dict:
+        """A new file without the leaks and without the chosen uncertain spots.
+
+        `data` is None unless every check passed. `ok` is False while any leak is
+        left, also when `data` is offered: `manual` then names the spots that need a
+        fix in the program that made the file.
+        """
+        for page in range(1, self._doc.page_count + 1):
+            if page not in self._pages:
+                self.scan_page(page)
+        entries = {f["id"]: f for p in self._pages.values() for f in p["findings"]}
+        unknown = [name for name in include if name not in entries]
+        if unknown:
+            raise ValueError(f"no finding is called {', '.join(unknown)}")
+        chosen = set(include)
+        wanted = {
+            name: self._found[name]
+            for page in sorted(self._pages)
+            for name in (f["id"] for f in self._pages[page]["findings"])
+            if entries[name]["verdict"] == "leak" or name in chosen
+        }
+        copy = make_fixed_copy(self._data, wanted)
+        return {
+            "ok": copy.data is not None and not copy.leak_left,
+            "data": copy.data,
+            "removed": copy.removed,
+            "checks": {
+                "rescan": copy.rescan,
+                "text_gone": copy.text_gone,
+                "neighbours_kept": copy.neighbours_kept,
+            },
+            "manual": copy.manual,
         }
 
     def render(self, page: int, width: int) -> bytes:

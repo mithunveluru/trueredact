@@ -160,6 +160,7 @@ class _Letter:
     covers: list[int] = field(default_factory=list)
     """Indices into `_Page.covers`, the most important first."""
     behind: ShapeObject | None = None
+    twins: list["_Letter"] = field(default_factory=list)
 
     @property
     def seen(self) -> bool:
@@ -664,6 +665,15 @@ class _Piece:
     kind: str
     text: str = ""
     repeated: bool = False
+    copies: list[_Letter] = field(default_factory=list)
+    """The same letters painted again at the same spot. One secret to a reader, but
+    every copy has to go."""
+
+    @property
+    def glyphs(self) -> tuple[int, ...]:
+        letters = [*self.letters, *self.copies]
+        letters += [twin for x in letters for twin in x.twins]
+        return tuple(sorted({n for x in letters for n in x.char.glyphs}))
 
     @property
     def along(self) -> float:
@@ -682,14 +692,15 @@ def _pieces(letters: list[_Letter]) -> list[_Piece]:
     pieces: list[_Piece] = []
     for line in lines.values():
         line.sort(key=lambda x: x.char.order)
-        # A letter painted twice for a bold look is one letter to a reader
-        line = [
-            x
-            for i, x in enumerate(line)
-            if not i or x.char.order != line[i - 1].char.order
-        ]
         run: list[_Letter] = []
+        last: _Letter | None = None
         for x in line:
+            if last is not None and x.char.order == last.char.order:
+                # Painted twice for a bold look, which is one letter to a reader
+                if x.state:
+                    last.twins.append(x)
+                continue
+            last = x
             if run and (not x.state or _family(x) != _family(run[-1])):
                 pieces.extend(_trim(run))
                 run = []
@@ -854,7 +865,9 @@ def _without_copies(pieces: list[_Piece]) -> list[_Piece]:
         first = piece.letters[0]
         step = first.size * 0.5
         spot = round(piece.along / step), round(first.base / step)
-        kept.setdefault((piece.kind, piece.text, *spot), piece)
+        first_one = kept.setdefault((piece.kind, piece.text, *spot), piece)
+        if first_one is not piece:
+            first_one.copies += [*piece.letters, *piece.copies]
     return list(kept.values())
 
 
@@ -1156,6 +1169,7 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
                 coverage=min(x.share for x in piece.letters),
                 paint_order=piece.letters[0].span.paint_order,
                 render_mode=piece.letters[0].span.render_mode,
+                glyphs=piece.glyphs,
             )
             for piece in group
         ),

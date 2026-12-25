@@ -53,6 +53,9 @@ class Char:
     line: int = 0
     corners: tuple[Point, Point, Point, Point] | None = None
     """Set only for tilted text, where the box would include empty corners."""
+    glyphs: tuple[int, ...] = ()
+    """Which painted glyphs this letter is, counted over the whole page in paint
+    order. The fixed copy removes exactly these."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +160,8 @@ class CoveredSpan:
     """Smallest covered fraction among its letters, 0..1."""
     paint_order: int
     render_mode: int
+    glyphs: tuple[int, ...] = ()
+    """The painted glyphs behind `text`, copies at the same spot included."""
 
 
 @dataclass(frozen=True, slots=True)
