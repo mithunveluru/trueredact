@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
 import { useI18n } from '../i18n'
 import { Marks } from './Marks'
@@ -27,6 +27,11 @@ export function Result(props: {
   const [included, setIncluded] = useState<ReadonlySet<string>>(new Set())
   const [fixing, setFixing] = useState<'no' | 'busy' | 'refused'>('no')
   const document = useRef<HTMLDivElement>(null)
+  const here = useRef(false)
+  useEffect(() => {
+    here.current = true
+    return () => void (here.current = false)
+  }, [])
 
   const undecided = result.findings.filter((f) => f.verdict === 'uncertain')
   const canFix = result.findings.some(
@@ -52,10 +57,12 @@ export function Result(props: {
     setFixing('busy')
     try {
       const done = await engine.fix([...included])
+      // Someone who has left this file does not want it back.
+      if (!here.current) return
       if (done.file) props.onFixed(done)
       else setFixing('refused')
     } catch (error) {
-      props.onFail(error)
+      if (here.current) props.onFail(error)
     }
   }
 

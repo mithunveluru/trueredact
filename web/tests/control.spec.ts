@@ -102,3 +102,27 @@ test('sixty pages: one page image at a time and the page still answers', async (
   await expect(view(page, 'start')).toBeVisible()
   expect(await held()).toBe(0)
 })
+
+test('leaving during a slow fix does not bring the old file back', async ({ page }) => {
+  await breakEngine(
+    page,
+    `
+import time as _time
+_fix = Session.fix
+def _slow(self, include):
+    _time.sleep(5)
+    return _fix(self, include)
+Session.fix = _slow`,
+  )
+  let downloads = 0
+  page.on('download', () => downloads++)
+  await page.goto('./')
+  await choose(page, pdf('fake_redacted'))
+  await page.getByRole('button', { name: 'Download fixed copy' }).click()
+  await expect(page.getByRole('button', { name: 'Making the fixed copy' })).toBeVisible()
+  await page.getByRole('button', { name: 'Check another file' }).click()
+  await expect(view(page, 'start')).toBeVisible()
+  await page.waitForTimeout(6000)
+  await expect(view(page, 'start')).toBeVisible()
+  expect(downloads).toBe(0)
+})
