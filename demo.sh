@@ -58,6 +58,12 @@ printf '\033[2m$ %s -c "import pymupdf; print(pymupdf.open(%s)[0].get_text().str
   "$PY" "'$FIXTURES/fake_redacted.pdf'"
 "$PY" -c "import pymupdf; print(repr(pymupdf.open('$FIXTURES/fake_redacted.pdf')[0].get_text().strip()))"
 
+step "4. A fixed copy — the text is gone, and the box stays"
+cp "$FIXTURES/fake_redacted.pdf" "$OUT/letter.pdf"
+rm -f "$OUT/letter-fixed.pdf"
+run trueredact fix "$OUT/letter.pdf"
+run trueredact scan "$OUT/letter-fixed.pdf"
+
 step "Done"
 echo "HTML report: $OUT/report.html"
 echo "Exit codes:  0 clean · 1 leak found · 2 cannot scan · 3 partly unauditable"
