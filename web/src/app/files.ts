@@ -1,6 +1,8 @@
 export const REPOSITORY = 'https://github.com/mithunveluru/trueredact'
 
-export const fixedName = (name: string) => `${name.replace(/\.pdf$/i, '')}-fixed.pdf`
+/** A copy that still leaks must not be called fixed once it is in a folder. */
+export const fixedName = (name: string, partly: boolean) =>
+  `${name.replace(/\.pdf$/i, '')}${partly ? '-partly-fixed' : '-fixed'}.pdf`
 
 export function saveFile(file: Blob, name: string) {
   const url = URL.createObjectURL(file)

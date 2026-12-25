@@ -17,7 +17,16 @@ export function Fixed(props: {
 }) {
   const { t, rich, plural, list } = useI18n()
   const { fix, info, result } = props
-  const name = fixedName(props.file.name)
+  const partly = fix.manual.length > 0
+  const name = fixedName(props.file.name, partly)
+  const left = result.findings.flatMap((finding, i) =>
+    fix.manual.includes(finding.id) ? [{ number: i + 1, finding }] : [],
+  )
+  const undecided = result.findings.filter(
+    ({ id, verdict }) =>
+      verdict === 'uncertain' && !fix.removed.includes(id) && !fix.manual.includes(id),
+  ).length
+  const leaks = left.some(({ finding }) => finding.verdict === 'leak')
   const spot = result.findings.find((f) => fix.removed.includes(f.id) && f.boxes.length > 0)
   const open = !!spot && props.shown.has(spot.id)
   const checks = [
@@ -38,22 +47,44 @@ export function Fixed(props: {
   )
 
   return (
-    <div className="fixed" data-verdict={fix.manual.length ? 'uncertain' : 'clean'}>
+    <div
+      className="fixed"
+      data-verdict={leaks ? 'leak' : partly || undecided ? 'uncertain' : 'clean'}
+    >
       <div className="answer">
         <h1 tabIndex={-1} className="verdict">
-          {fix.manual.length ? plural('fixed.title_manual', fix.manual.length) : t('fixed.title')}
+          {partly
+            ? plural('fixed.title_manual', fix.manual.length)
+            : t(undecided ? 'fixed.title_undecided' : 'fixed.title')}
         </h1>
         <div className="lead">
-          {fix.manual.length > 0 && <p>{t('fixed.manual_body')}</p>}
-          <p>{rich('fixed.started', { file: <bdi>{name}</bdi> })}</p>
+          {partly ? (
+            <p>{t('fixed.manual_body')}</p>
+          ) : (
+            <p>{rich('fixed.started', { file: <bdi>{name}</bdi> })}</p>
+          )}
+          {undecided > 0 && <p className="unsure">{plural('fixed.undecided_left', undecided)}</p>}
         </div>
+        {partly && (
+          <ul className="left">
+            {left.map(({ number, finding }) => (
+              <li key={finding.id} data-verdict={finding.verdict}>
+                <span className="item-number">{number}</span>
+                <span>
+                  <span className="item-what">{t(`finding.${finding.code}`)}</span>
+                  <span className="item-where">{t('list.page', { page: finding.page })}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="actions">
           <button
             type="button"
             className="button primary"
             onClick={() => fix.file && saveFile(fix.file, name)}
           >
-            {t('result.download')}
+            {t(partly ? 'fixed.download_partly' : 'result.download')}
           </button>
           <button type="button" className="button" onClick={props.onAnother}>
             {t('result.another')}
@@ -93,16 +124,22 @@ export function Fixed(props: {
             <li key={line}>{line}</li>
           ))}
         </ul>
-        <p className="small-print">
-          {t('fixed.not_covered', {
-            list: list([
-              t('not_checked.pictures'),
-              t('not_checked.attachments'),
-              t('not_checked.properties'),
-              t('not_checked.uncovered_names'),
-            ]),
-          })}
-        </p>
+        <div className="small-print">
+          {fix.notes.map((code) => (
+            <p key={code}>{t(`fixed.note.${code}`)}</p>
+          ))}
+          {result.not_checked.includes('attachments') && <p>{t('fixed.attachments')}</p>}
+          <p>
+            {t('fixed.still_check', {
+              list: list([
+                t('not_checked.pictures'),
+                t('not_checked.attachments'),
+                t('not_checked.properties'),
+                t('not_checked.uncovered_names'),
+              ]),
+            })}
+          </p>
+        </div>
       </div>
     </div>
   )

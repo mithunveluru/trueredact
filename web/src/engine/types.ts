@@ -61,11 +61,15 @@ export interface DocumentInfo {
   pages: PageSize[]
 }
 
+export type NoteCode = 'signature' | 'marks_left'
+
 export interface FixReport {
   ok: boolean
   removed: string[]
   checks: { rescan: boolean; text_gone: boolean; neighbours_kept: boolean }
+  /** Spots whose text is still in the new file. `ok` is false while a leak is among them. */
   manual: string[]
+  notes: NoteCode[]
 }
 
 export interface FixResult extends FixReport {

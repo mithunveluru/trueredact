@@ -23,7 +23,10 @@
   "check.waiting": "Your file is waiting and starts on its own.",
   "check.opening": "Opening the file",
   "check.page": "Page {page} of {total}",
-  "check.found": { "one": "{n} spot found so far", "other": "{n} spots found so far" },
+  "check.found": {
+    "one": "{n} spot found so far",
+    "other": "{n} spots found so far"
+  },
   "check.cancel": "Cancel",
   "result.leak": {
     "one": "{n} hidden word can still be read",
@@ -55,7 +58,10 @@
   "list.readable": "Can still be read",
   "list.undecided": "Could not be decided",
   "list.page": "Page {page}",
-  "list.words": { "one": "{n} hidden word", "other": "{n} hidden words" },
+  "list.words": {
+    "one": "{n} hidden word",
+    "other": "{n} hidden words"
+  },
   "list.show": "Show",
   "list.hide": "Hide",
   "list.show_all": "Show all",
@@ -64,7 +70,10 @@
   "list.hide_label": "Hide the text of spot {number}",
   "list.include": "Remove this too",
   "list.manual": "Needs a manual fix",
-  "list.more": { "one": "Show {n} more", "other": "Show {n} more" },
+  "list.more": {
+    "one": "Show {n} more",
+    "other": "Show {n} more"
+  },
   "list.details": "Details",
   "finding.covered": "Text under a box",
   "finding.redact_mark": "Marked for removal, but never removed",
@@ -82,18 +91,27 @@
   "page.next": "Next page",
   "page.failed": "This page cannot be shown.",
   "fixed.title": "Checked again. The hidden text is gone.",
+  "fixed.title_undecided": "Checked again. The readable places are fixed.",
   "fixed.title_manual": {
     "one": "{n} place still needs a manual fix",
     "other": "{n} places still need a manual fix"
   },
-  "fixed.manual_body": "The rest is fixed. Removing these would damage the text next to them, so remove them in the program that made the PDF.",
+  "fixed.manual_body": "The text in these places can still be read in the new copy. Taking it out would damage the words next to it, so remove it in the program that made the PDF.",
+  "fixed.download_partly": "Download partly fixed copy",
+  "fixed.undecided_left": {
+    "one": "{n} place that could not be decided was not changed. Look at it yourself.",
+    "other": "{n} places that could not be decided were not changed. Look at them yourself."
+  },
   "fixed.started": "The download has started: {file}",
   "fixed.before": "Before",
   "fixed.after": "After",
   "fixed.check_rescan": "A new check finds no hidden text in the fixed places",
   "fixed.check_gone": "The removed words are no longer in the file",
   "fixed.check_kept": "All other text is still there",
-  "fixed.not_covered": "The fixed copy does not change: {list}.",
+  "fixed.still_check": "Still check yourself: {list}.",
+  "fixed.attachments": "Attached files were never opened.",
+  "fixed.note.signature": "This PDF was signed. The signature no longer matches the fixed copy.",
+  "fixed.note.marks_left": "Some removal marks had no text under them. They are still there as marks.",
   "problem.not_pdf.title": "This file is not a PDF",
   "problem.not_pdf.body": "Choose a file that ends in .pdf. If it is a document or a picture, export it as a PDF first.",
   "problem.locked.title": "This PDF has a password",

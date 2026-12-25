@@ -58,7 +58,10 @@
   "list.readable": "Noch lesbar",
   "list.undecided": "Unklar",
   "list.page": "Seite {page}",
-  "list.words": { "one": "{n} verdecktes Wort", "other": "{n} verdeckte Wörter" },
+  "list.words": {
+    "one": "{n} verdecktes Wort",
+    "other": "{n} verdeckte Wörter"
+  },
   "list.show": "Zeigen",
   "list.hide": "Verbergen",
   "list.show_all": "Alle zeigen",
@@ -67,7 +70,10 @@
   "list.hide_label": "Text von Stelle {number} verbergen",
   "list.include": "Auch entfernen",
   "list.manual": "Muss von Hand korrigiert werden",
-  "list.more": { "one": "{n} weitere zeigen", "other": "{n} weitere zeigen" },
+  "list.more": {
+    "one": "{n} weitere zeigen",
+    "other": "{n} weitere zeigen"
+  },
   "list.details": "Einzelheiten",
   "finding.covered": "Text unter einem Balken",
   "finding.redact_mark": "Zum Entfernen markiert, aber nie entfernt",
@@ -85,18 +91,27 @@
   "page.next": "Nächste Seite",
   "page.failed": "Diese Seite kann nicht gezeigt werden.",
   "fixed.title": "Erneut geprüft. Der verdeckte Text ist weg.",
+  "fixed.title_undecided": "Erneut geprüft. Die lesbaren Stellen sind korrigiert.",
   "fixed.title_manual": {
     "one": "{n} Stelle muss noch von Hand korrigiert werden",
     "other": "{n} Stellen müssen noch von Hand korrigiert werden"
   },
-  "fixed.manual_body": "Der Rest ist korrigiert. Hier würde das Entfernen den Text daneben beschädigen. Entfernen Sie diese Stellen im Programm, mit dem das PDF erstellt wurde.",
+  "fixed.manual_body": "Der Text an diesen Stellen ist in der neuen Kopie noch lesbar. Das Entfernen würde die Wörter daneben beschädigen. Entfernen Sie ihn im Programm, mit dem das PDF erstellt wurde.",
+  "fixed.download_partly": "Teilweise korrigierte Kopie laden",
+  "fixed.undecided_left": {
+    "one": "{n} unklare Stelle wurde nicht geändert. Sehen Sie sie sich selbst an.",
+    "other": "{n} unklare Stellen wurden nicht geändert. Sehen Sie sie sich selbst an."
+  },
   "fixed.started": "Der Download hat begonnen: {file}",
   "fixed.before": "Vorher",
   "fixed.after": "Nachher",
   "fixed.check_rescan": "Eine neue Prüfung findet an den korrigierten Stellen keinen verdeckten Text",
   "fixed.check_gone": "Die entfernten Wörter sind nicht mehr in der Datei",
   "fixed.check_kept": "Der ganze übrige Text ist noch da",
-  "fixed.not_covered": "Die korrigierte Kopie ändert nicht: {list}.",
+  "fixed.still_check": "Bitte noch selbst prüfen: {list}.",
+  "fixed.attachments": "Angehängte Dateien wurden nie geöffnet.",
+  "fixed.note.signature": "Dieses PDF war signiert. Die Signatur passt nicht mehr zur korrigierten Kopie.",
+  "fixed.note.marks_left": "Unter einigen Markierungen zum Entfernen war kein Text. Sie sind noch als Markierungen da.",
   "problem.not_pdf.title": "Diese Datei ist kein PDF",
   "problem.not_pdf.body": "Wählen Sie eine Datei, die auf .pdf endet. Ein Dokument oder Bild müssen Sie zuerst als PDF exportieren.",
   "problem.locked.title": "Dieses PDF hat ein Passwort",

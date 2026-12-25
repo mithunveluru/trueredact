@@ -127,7 +127,9 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
               onAnother={restart}
               onFail={fail}
               onFixed={(fix) => {
-                if (fix.file) saveFile(fix.file, fixedName(view.file.name))
+                // A copy that still leaks is not handed over before that is said.
+                if (fix.file && !fix.manual.length)
+                  saveFile(fix.file, fixedName(view.file.name, false))
                 setView({ ...view, name: 'fixed', fix })
               }}
             />

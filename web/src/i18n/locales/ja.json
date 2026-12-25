@@ -23,16 +23,22 @@
   "check.waiting": "ファイルは待機中です。自動で始まります。",
   "check.opening": "ファイルを開いています",
   "check.page": "{total}ページ中{page}ページ目",
-  "check.found": { "other": "これまでに{n}か所見つかりました" },
+  "check.found": {
+    "other": "これまでに{n}か所見つかりました"
+  },
   "check.cancel": "キャンセル",
-  "result.leak": { "other": "隠した言葉が{n}語、まだ読めます" },
+  "result.leak": {
+    "other": "隠した言葉が{n}語、まだ読めます"
+  },
   "result.leak_no_count": "隠した文字がまだ読めます",
   "result.leak_lead": "{file}を開いた人は誰でも、黒塗りの下の文字をコピーできます。",
   "result.uncertain": "確認できなかった部分があります",
   "result.uncertain_lead": "共有する前に、{file}の印が付いた場所をご自身で見てください。",
   "result.clean": "隠れた文字は見つかりませんでした",
   "result.clean_lead": "{file}の黒塗りの下に文字は見つかりませんでした。",
-  "result.also_uncertain": { "other": "ほかに{n}か所、判断できませんでした。" },
+  "result.also_uncertain": {
+    "other": "ほかに{n}か所、判断できませんでした。"
+  },
   "result.pages_checked": "{total}ページ中{checked}ページを確認しました。",
   "result.not_checked": "確認していないもの: {list}。",
   "result.download": "修正済みコピーをダウンロード",
@@ -49,7 +55,9 @@
   "list.readable": "まだ読めます",
   "list.undecided": "判断できませんでした",
   "list.page": "{page}ページ",
-  "list.words": { "other": "隠れた言葉 {n}語" },
+  "list.words": {
+    "other": "隠れた言葉 {n}語"
+  },
   "list.show": "表示",
   "list.hide": "隠す",
   "list.show_all": "すべて表示",
@@ -58,7 +66,9 @@
   "list.hide_label": "{number}番の文字を隠す",
   "list.include": "これも取り除く",
   "list.manual": "手作業での修正が必要です",
-  "list.more": { "other": "さらに{n}件を表示" },
+  "list.more": {
+    "other": "さらに{n}件を表示"
+  },
   "list.details": "詳細",
   "finding.covered": "黒塗りの下の文字",
   "finding.redact_mark": "削除の印だけで、削除されていません",
@@ -76,15 +86,25 @@
   "page.next": "次のページ",
   "page.failed": "このページは表示できません。",
   "fixed.title": "もう一度確認しました。隠れた文字はなくなりました。",
-  "fixed.title_manual": { "other": "あと{n}か所、手作業での修正が必要です" },
-  "fixed.manual_body": "ほかは修正済みです。残りは取り除くと隣の文字が壊れるため、PDFを作ったソフトで削除してください。",
+  "fixed.title_undecided": "もう一度確認しました。読めた場所は修正済みです。",
+  "fixed.title_manual": {
+    "other": "あと{n}か所、手作業での修正が必要です"
+  },
+  "fixed.manual_body": "これらの場所の文字は、新しいコピーでもまだ読めます。取り除くと隣の言葉が壊れるため、PDFを作ったソフトで削除してください。",
+  "fixed.download_partly": "一部修正済みコピーをダウンロード",
+  "fixed.undecided_left": {
+    "other": "判断できなかった{n}か所は変更していません。ご自身で見てください。"
+  },
   "fixed.started": "ダウンロードを開始しました: {file}",
   "fixed.before": "修正前",
   "fixed.after": "修正後",
   "fixed.check_rescan": "再確認で、修正した場所に隠れた文字は見つかりませんでした",
   "fixed.check_gone": "取り除いた言葉はファイルに残っていません",
   "fixed.check_kept": "ほかの文字はすべてそのままです",
-  "fixed.not_covered": "修正済みコピーで変わらないもの: {list}。",
+  "fixed.still_check": "ご自身でも確認してください: {list}。",
+  "fixed.attachments": "添付ファイルは開いていません。",
+  "fixed.note.signature": "このPDFには署名がありました。署名は修正済みコピーと一致しなくなります。",
+  "fixed.note.marks_left": "一部の削除の印の下には文字がありませんでした。印はそのまま残っています。",
   "problem.not_pdf.title": "このファイルはPDFではありません",
   "problem.not_pdf.body": "名前が.pdfで終わるファイルを選んでください。文書や画像の場合は、先にPDFとして書き出してください。",
   "problem.locked.title": "このPDFにはパスワードがあります",

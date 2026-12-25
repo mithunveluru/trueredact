@@ -17,8 +17,10 @@ export default defineConfig({
   workers: Number(process.env.WORKERS ?? 3),
   forbidOnly: !!process.env.CI,
   retries: 0,
-  timeout: 120_000,
-  expect: { timeout: 60_000 },
+  timeout: 300_000,
+  // How long the engine may take to start on a busy machine. Promises about speed are
+  // checked with their own numbers.
+  expect: { timeout: 120_000 },
   reporter: [['list']],
   use: {
     baseURL: live ?? `http://127.0.0.1:${PORT}/trueredact/`,

@@ -193,7 +193,7 @@ test('the fixed copy does not pass its checks', async ({ page }) => {
     `
 def _refuse(self, include):
     checks = {"rescan": True, "text_gone": False, "neighbours_kept": True}
-    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": []}
+    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": [], "notes": []}
 Session.fix = _refuse`,
   )
   await page.goto('./')
@@ -201,4 +201,48 @@ Session.fix = _refuse`,
   await primary(page).click()
   await expect(page.getByRole('alert')).toContainText('No fixed copy this time')
   await inEveryLook(page, 'no fixed copy')
+})
+
+test('a copy that still leaks says so and is not handed over on its own', async ({ page }) => {
+  await breakEngine(
+    page,
+    `
+_fix = Session.fix
+def _partly(self, include):
+    report = _fix(self, include)
+    last = report["removed"].pop()
+    return report | {"ok": False, "manual": [last], "notes": ["signature", "marks_left"]}
+Session.fix = _partly
+_result = Session.result
+def _attached(self):
+    return _result(self) | {"not_checked": ["attachments", "uncovered_names"]}
+Session.result = _attached`,
+  )
+  await page.goto('./')
+  await checked(page, 'public/example.pdf')
+  let downloads = 0
+  page.on('download', () => downloads++)
+  await primary(page).click()
+  await expect(heading(page)).toHaveText('1 place still needs a manual fix')
+  await expect(page.locator('main')).not.toContainText('The hidden text is gone')
+  await expect(page.locator('.left li')).toHaveText(['3Text under a boxPage 1'])
+  await expect(page.getByText('can still be read in the new copy')).toBeVisible()
+  await expect(page.getByText('The signature no longer matches')).toBeVisible()
+  await expect(page.getByText('They are still there as marks.')).toBeVisible()
+  await expect(page.getByText('Attached files were never opened.')).toBeVisible()
+  await expect(page.locator('.close-up img')).toHaveCount(2)
+  await inEveryLook(page, 'partly fixed')
+  expect(downloads).toBe(0)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Download partly fixed copy' }).click()
+  expect((await download).suggestedFilename()).toBe('example-partly-fixed.pdf')
+})
+
+test('places that could not be decided are named after the fix', async ({ page }) => {
+  await page.goto('./')
+  await checked(page, pdf('corrupt_middle_page'))
+  await primary(page).click()
+  await expect(heading(page)).toHaveText('Checked again. The readable places are fixed.')
+  await expect(page.getByText('1 place that could not be decided was not changed')).toBeVisible()
+  await inEveryLook(page, 'fixed with undecided')
 })

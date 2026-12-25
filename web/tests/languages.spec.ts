@@ -48,3 +48,21 @@ test('the browser language is used, and a choice is remembered', async ({ browse
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
   await context.close()
 })
+
+test('the smallest screens and doubled text fit', async ({ page }) => {
+  // 320 px is also what 640 px becomes at 200 percent zoom.
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('./')
+  for (const code of codes) {
+    await page.getByRole('combobox').selectOption(code)
+    await expect(page.locator('html')).toHaveAttribute('lang', code)
+    await expectNothingCutOff(page, `start in ${code} at 320`)
+  }
+  await choose(page, 'public/example.pdf')
+  await expect(view(page, 'result')).toBeVisible()
+  for (const code of codes) {
+    await page.getByRole('combobox').selectOption(code)
+    await expect(page.locator('html')).toHaveAttribute('lang', code)
+    await expectNothingCutOff(page, `leak in ${code} at 320`)
+  }
+})

@@ -20,6 +20,7 @@ const union = (name) => {
 }
 const BUILT = {
   'finding.${}': union('FindingCode'),
+  'fixed.note.${}': union('NoteCode'),
   'not_checked.${}': union('NotCheckedCode'),
   'result.${}_lead': union('Verdict'),
   'problem.${}.title': union('ProblemCode'),
