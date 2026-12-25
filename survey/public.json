@@ -1,0 +1,305 @@
+{
+ "note": "Official public documents. Cached outside the repository. Recovered text is never printed or stored.",
+ "documents": [
+  {
+   "file": "irs-f1040.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/f1040.pdf",
+   "sha256": "b9c7d6f6027374fdd5dc4688bd9c8b1098084fabe719910aa2607c8e897ee2ef",
+   "bytes": 279773
+  },
+  {
+   "file": "irs-fw9.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/fw9.pdf",
+   "sha256": "2d420cbb4123dcf1fb82595b2359cfbb5d81f00b9df9d359fcc7af361d093f53",
+   "bytes": 140815
+  },
+  {
+   "file": "irs-fw4.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/fw4.pdf",
+   "sha256": "46313fcddfb5c3f0d842c79f9a511e1aa61f5c561f02f7f29ed8e55aa43c269f",
+   "bytes": 230832
+  },
+  {
+   "file": "irs-p501.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/p501.pdf",
+   "sha256": "288b62a4917f3bc3df0bade7a22c23a8ae648ba9eb5086df5b8b50e881148ff6",
+   "bytes": 1553735
+  },
+  {
+   "file": "irs-i1040gi.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/i1040gi.pdf",
+   "sha256": "482e9c487c608f1bbeaceef35bc3c0933e8b35443cfff447e4279d590468364a",
+   "bytes": 4434643
+  },
+  {
+   "file": "irs-f1040es.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/f1040es.pdf",
+   "sha256": "396ffad25baa737b33a67d27624f7444be3ac4e7245d287aebe5f89864f90b54",
+   "bytes": 331490
+  },
+  {
+   "file": "irs-p596.pdf",
+   "url": "https://www.irs.gov/pub/irs-pdf/p596.pdf",
+   "sha256": "b849a1a05a4f99dc45923eb490a7ef70badc6f58024b9fb5be9f4ef68e52fa22",
+   "bytes": 2627345
+  },
+  {
+   "file": "nvlpubs-nist-sp-800-207.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-207.pdf",
+   "sha256": "0290d6ece24874287316f4bf430fef770aa4ec08a2227c8f2c1e5b2ff975e03d",
+   "bytes": 966908
+  },
+  {
+   "file": "nvlpubs-nist-sp-800-63b.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63b.pdf",
+   "sha256": "ccfce7510a1267933f912d023306c6e7d485f21be63d271108b61aad6139127e",
+   "bytes": 1480377
+  },
+  {
+   "file": "nvlpubs-nist-sp-800-53r5.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-53r5.pdf",
+   "sha256": "fc63bcd61715d0181dd8e85998b1e6201ae3515fc6626102101cab1841e11ec6",
+   "bytes": 6073678
+  },
+  {
+   "file": "nvlpubs-nist-cswp-29.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+   "sha256": "3c31f46fee98cac0c4323453e5109291a213b4de7fef8c058af9bf67f717433c",
+   "bytes": 1518858
+  },
+  {
+   "file": "nvlpubs-nist-fips-180-4.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf",
+   "sha256": "0455b406d89648d20cbde375561e19c245b9815e894164c2670772e3d54deb82",
+   "bytes": 833315
+  },
+  {
+   "file": "nvlpubs-nist-fips-197-upd1.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf",
+   "sha256": "62c86eb567f13edb8f71826e985da870b04ef6381634f303cdb16e84d47becd1",
+   "bytes": 1184436
+  },
+  {
+   "file": "nvlpubs-nist-ai-100-1.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf",
+   "sha256": "7576edb531d9848825814ee88e28b1795d3a84b435b4b797d3670eafdc4a89f1",
+   "bytes": 1946127
+  },
+  {
+   "file": "nvlpubs-nist-fips-203.pdf",
+   "url": "https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf",
+   "sha256": "fe1f12f32a7e44ec9fdebbf400cda843a40b506dee676725234dc6f7923b6cac",
+   "bytes": 1252341
+  },
+  {
+   "file": "supremecourt-22-451_7m58.pdf",
+   "url": "https://www.supremecourt.gov/opinions/23pdf/22-451_7m58.pdf",
+   "sha256": "12f5ea075004886774c25e7831ea1608fd0f831f0113e83bb0e85811c0a4bb6e",
+   "bytes": 637387
+  },
+  {
+   "file": "supremecourt-21-869_87ad.pdf",
+   "url": "https://www.supremecourt.gov/opinions/22pdf/21-869_87ad.pdf",
+   "sha256": "411513bf66427db806d1fcbaeb0c37cd0f35a509eb40506f417fa275ae4e343a",
+   "bytes": 1767072
+  },
+  {
+   "file": "supremecourt-23-939_e2pg.pdf",
+   "url": "https://www.supremecourt.gov/opinions/23pdf/23-939_e2pg.pdf",
+   "sha256": "4cbb9bd0c0f023cd0273826e9481f16edd2ca942e5b378123d2478b66ef31746",
+   "bytes": 531026
+  },
+  {
+   "file": "govinfo-bills-117hr3684enr.pdf",
+   "url": "https://www.govinfo.gov/content/pkg/BILLS-117hr3684enr/pdf/BILLS-117hr3684enr.pdf",
+   "sha256": "60477c5964b398ec6b5569e245848650124682f75349d363eb96ff2fda8aa728",
+   "bytes": 2416174
+  },
+  {
+   "file": "govinfo-cdoc-110hdoc50.pdf",
+   "url": "https://www.govinfo.gov/content/pkg/CDOC-110hdoc50/pdf/CDOC-110hdoc50.pdf",
+   "sha256": "7f29c4a79e310cc7bcee5f3fd07fb1367e463bd4530fa5d854ebdd4fd4402e57",
+   "bytes": 4020598
+  },
+  {
+   "file": "govinfo-plaw-107publ56.pdf",
+   "url": "https://www.govinfo.gov/content/pkg/PLAW-107publ56/pdf/PLAW-107publ56.pdf",
+   "sha256": "bed9884cea6a70e81f8d42a78d2301149ba9176cbbd6ad74b36e5a2dcdbfc0a2",
+   "bytes": 494039
+  },
+  {
+   "file": "cdc-db492.pdf",
+   "url": "https://www.cdc.gov/nchs/data/databriefs/db492.pdf",
+   "sha256": "02156ddfa7d88f2998c91d1a43875605b0b7d21844a648774332e1d8a2e3da77",
+   "bytes": 445378
+  },
+  {
+   "file": "cdc-nvsr72-10.pdf",
+   "url": "https://www.cdc.gov/nchs/data/nvsr/nvsr72/nvsr72-10.pdf",
+   "sha256": "9abbd51862839856fc6a3ec22161349a8fbb9712bac88903250bd597b8aef415",
+   "bytes": 2940386
+  },
+  {
+   "file": "cdc-mm7201a1-h.pdf",
+   "url": "https://www.cdc.gov/mmwr/volumes/72/wr/pdfs/mm7201a1-H.pdf",
+   "sha256": "aa0158646a13d2d9419839b0677344b79e43981a3fff4d04ad6ef3eb013b69fd",
+   "bytes": 461992
+  },
+  {
+   "file": "fda-download.pdf",
+   "url": "https://www.fda.gov/media/71023/download",
+   "sha256": "69fa9da511ea1d5b59f780700a3ee2c5e949e9add538781cdf1aaaa7d613a32a",
+   "bytes": 371604
+  },
+  {
+   "file": "eia-aeo2023_narrative.pdf",
+   "url": "https://www.eia.gov/outlooks/aeo/pdf/AEO2023_Narrative.pdf",
+   "sha256": "571c10176dad2f2a4fe0a3d36bb9870980fd77e289b5b1fdb2a1d0df35866855",
+   "bytes": 3824628
+  },
+  {
+   "file": "federalreserve-financial-stability-report-20231020.pdf",
+   "url": "https://www.federalreserve.gov/publications/files/financial-stability-report-20231020.pdf",
+   "sha256": "19e7ffa80522b4dd5161cfdd1235d333e87b5331e3657b15d9eaa0f12672df17",
+   "bytes": 2962109
+  },
+  {
+   "file": "justice-dl.pdf",
+   "url": "https://www.justice.gov/archives/sco/file/1373816/dl",
+   "sha256": "710c0811301cc314782bcc10382c0367624d76d4badeb75216a3b7f4833b8cbb",
+   "bytes": 11446227
+  },
+  {
+   "file": "dni-ata-2023-unclassified-report.pdf",
+   "url": "https://www.dni.gov/files/ODNI/documents/assessments/ATA-2023-Unclassified-Report.pdf",
+   "sha256": "7a8c5a3bda5cd438903904a4eec6f4596d705c7a3bb9a8f92c402248faef613c",
+   "bytes": 1291213
+  },
+  {
+   "file": "media-csa_ai_security.pdf",
+   "url": "https://media.defense.gov/2023/Nov/27/2003346994/-1/-1/0/CSA_AI_SECURITY.PDF",
+   "sha256": "be6c3a68086029ffa9d38ef551a78a553794a7e0a9c6f1a4c505f73c7c710bc6",
+   "bytes": 2332123
+  },
+  {
+   "file": "ntsb-aar1003.pdf",
+   "url": "https://www.ntsb.gov/investigations/AccidentReports/Reports/AAR1003.pdf",
+   "sha256": "fe9e1733e8400f3ea9ce0832f36d934c829ac369e8a66765dc423d18973640ef",
+   "bytes": 5994104
+  },
+  {
+   "file": "ntrs-20160005963.pdf",
+   "url": "https://ntrs.nasa.gov/api/citations/20160005963/downloads/20160005963.pdf",
+   "sha256": "d13585b14215a128e0b64ea1614232242122ed4e48cd6849cd84078aacab6e83",
+   "bytes": 1975204
+  },
+  {
+   "file": "ssa-ss-5.pdf",
+   "url": "https://www.ssa.gov/forms/ss-5.pdf",
+   "sha256": "281da43ef49cb74103515b9a6a27c70fc429070dbf93f6758dc425d47fb8620b",
+   "bytes": 153041
+  },
+  {
+   "file": "whitehouse-budget_fy2025.pdf",
+   "url": "https://www.whitehouse.gov/wp-content/uploads/2024/03/budget_fy2025.pdf",
+   "sha256": "9be84e0bfe7a96be3412e23ab276f31a91b31af0cfe0aa55eecab9dfe9f83bfc",
+   "bytes": 2414567
+  },
+  {
+   "file": "pubs-fs20223021.pdf",
+   "url": "https://pubs.usgs.gov/fs/2022/3021/fs20223021.pdf",
+   "sha256": "9a0c8c3ab770801b8f8e08ba79134ac774824ca200b2c79aa8c1a167221aaf35",
+   "bytes": 6828362
+  },
+  {
+   "file": "archives-docid-32112987.pdf",
+   "url": "https://www.archives.gov/files/research/jfk/releases/docid-32112987.pdf",
+   "sha256": "24d4cd9b78937e2a6ba9240a561867f658ba4cb62ec16c54cd7edce14f7ac581",
+   "bytes": 1069689
+  },
+  {
+   "file": "cia-cia-rdp96-00788r001700210016-5.pdf",
+   "url": "https://www.cia.gov/readingroom/docs/CIA-RDP96-00788R001700210016-5.pdf",
+   "sha256": "dff63304a51a547ae41141006314e67c7f100822621748b97192f64b09c6a05e",
+   "bytes": 2443752
+  },
+  {
+   "file": "fws-birds-of-conservation-concern-2021.pdf",
+   "url": "https://www.fws.gov/sites/default/files/documents/birds-of-conservation-concern-2021.pdf",
+   "sha256": "a445c0be4d0f2fdb2c9f74e5b615fb9decae10700f39a1d584f06ca15824492f",
+   "bytes": 10990557
+  },
+  {
+   "file": "sec-form10-k.pdf",
+   "url": "https://www.sec.gov/files/form10-k.pdf",
+   "sha256": "65e8ce4f1364c7352124ed948c06826eed1e60520cd537310b2f858421d45307",
+   "bytes": 549322
+  },
+  {
+   "file": "occ-pub-ch-credit-card.pdf",
+   "url": "https://www.occ.gov/publications-and-resources/publications/comptrollers-handbook/files/credit-card-lending/pub-ch-credit-card.pdf",
+   "sha256": "4e5f3de93605e1af597949e8af048ca27a1a9f3c4440a3f04ce8ca6b90e7b274",
+   "bytes": 2284021
+  },
+  {
+   "file": "copyright-circ01.pdf",
+   "url": "https://www.copyright.gov/circs/circ01.pdf",
+   "sha256": "a37450360b4b440cb10ccfd9ce37cb92ea8193884c5700948df942aa1c62920f",
+   "bytes": 111322
+  },
+  {
+   "file": "copyright-title17.pdf",
+   "url": "https://www.copyright.gov/title17/title17.pdf",
+   "sha256": "d999c79131965a23b2128e20bd5a3e84a2af2a72279fd07676635c256aacd59e",
+   "bytes": 6224016
+  },
+  {
+   "file": "uspto-mpep-0100.pdf",
+   "url": "https://www.uspto.gov/web/offices/pac/mpep/mpep-0100.pdf",
+   "sha256": "9a6d65a6f637ad3d280fec7110329dcb3bd019b6fc4010dcf09c4cfa367ac9ee",
+   "bytes": 272642
+  },
+  {
+   "file": "loc-arabic.pdf",
+   "url": "https://www.loc.gov/catdir/cpso/romanization/arabic.pdf",
+   "sha256": "8e6e0614fe98e357eb318581a1eb07525ead5e833b138c3e9ac1a83c093241b3",
+   "bytes": 346904
+  },
+  {
+   "file": "loc-hindi.pdf",
+   "url": "https://www.loc.gov/catdir/cpso/romanization/hindi.pdf",
+   "sha256": "c208906f2ceceea342ea4f51e8e0250003fc92cb10a3678e95a25ab9ff217379",
+   "bytes": 288644
+  },
+  {
+   "file": "loc-japanese.pdf",
+   "url": "https://www.loc.gov/catdir/cpso/romanization/japanese.pdf",
+   "sha256": "0a28f06ddbdd8353d691e6c650ebd986c1ae874119ca08c6ecc6a2d1502b5cd8",
+   "bytes": 762712
+  },
+  {
+   "file": "loc-russian.pdf",
+   "url": "https://www.loc.gov/catdir/cpso/romanization/russian.pdf",
+   "sha256": "61f967959c90048690d3a5fd1fc2a58ff1ee33454b82cb12f9c83aeebe162453",
+   "bytes": 282217
+  },
+  {
+   "file": "usda-usda-strategic-plan-2018-2022.pdf",
+   "url": "https://www.usda.gov/sites/default/files/documents/usda-strategic-plan-2018-2022.pdf",
+   "sha256": "7cd2a2c810ef5d48398862c5015f486ee88365b80ae40e93f802778b7cb4dd9e",
+   "bytes": 1890119
+  },
+  {
+   "file": "ftc-csn-annual-data-book-2023.pdf",
+   "url": "https://www.ftc.gov/system/files/ftc_gov/pdf/CSN-Annual-Data-Book-2023.pdf",
+   "sha256": "a841893268b931d527a9124bb620f10f12a10b6b4d69f8842ad19ddba45aff71",
+   "bytes": 12068781
+  },
+  {
+   "file": "dol-minwagep.pdf",
+   "url": "https://www.dol.gov/sites/dolgov/files/WHD/legacy/files/minwagep.pdf",
+   "sha256": "2942fd7d91bc0c6380ce937f55d2f042db4b162cb9b10e20c22536272bce1b89",
+   "bytes": 176352
+  }
+ ]
+}

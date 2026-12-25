@@ -1,0 +1,11 @@
+# Producers, installed into the cache by `python -m survey`. Not used by TrueRedact itself.
+pymupdf==1.28.2
+cairocffi==1.7.1
+fonttools==4.69.1
+fpdf2==2.9.0
+matplotlib==3.11.2
+pikepdf==10.19.0
+pillow==13.0.0
+reportlab==5.2.0
+typst==0.15.2
+weasyprint==70.0
