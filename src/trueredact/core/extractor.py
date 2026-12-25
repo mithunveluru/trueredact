@@ -53,6 +53,7 @@ from math import hypot, prod
 import pymupdf
 import pymupdf.mupdf as _mupdf
 
+from .detector import may_hide
 from .geometry import BBox, Point, Region, area, intersect, union
 from .models import Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
 from .pixels import PagePixels
@@ -433,9 +434,32 @@ def _chars(
     return made
 
 
-def _text_spans(page: pymupdf.Page):
-    # get_texttrace is the only text API carrying seqno
-    trace = page.get_texttrace()
+def _span(raw: dict, text: str, chars: tuple[Char, ...] = ()) -> TextSpan:
+    opacity = raw.get("opacity")
+    return TextSpan(
+        bbox=_bbox(raw["bbox"]),
+        text=text,
+        paint_order=raw["seqno"],
+        render_mode=raw["type"],
+        opacity=1.0 if opacity is None else float(opacity),
+        chars=chars,
+        size=float(raw["size"]),
+        direction=(float(raw["dir"][0]), float(raw["dir"][1])),
+        color=_rgb(raw.get("color")),
+    )
+
+
+def _spans(trace: list[dict]) -> Iterator[TextSpan]:
+    """The runs of text alone, enough to see that nothing can hide them."""
+    for raw in trace:
+        text = "".join(text for text, _ in _glyphs(raw["chars"]))
+        if text.strip():
+            yield _span(raw, text)
+
+
+def read_letters(page: pymupdf.Page, trace: list[dict]) -> Iterator[TextSpan]:
+    """The runs of text with every letter in its place, which takes most of the time
+    a page needs. `trace` is the page's `get_texttrace()`."""
     painted = Counter(
         _ReadingOrder.key(char[2])
         for span in trace
@@ -444,29 +468,18 @@ def _text_spans(page: pymupdf.Page):
     )
     reading = _ReadingOrder(page, painted)
     counted = 0
-    for number, span in enumerate(trace, 1):
-        glyphs = _glyphs(span["chars"])
+    for number, raw in enumerate(trace, 1):
+        glyphs = _glyphs(raw["chars"])
         first = counted
         counted += len(glyphs)
-        size = float(span["size"])
-        direction = (float(span["dir"][0]), float(span["dir"][1]))
+        size = float(raw["size"])
+        direction = (float(raw["dir"][0]), float(raw["dir"][1]))
         chars = tuple(
             _chars(glyphs, reading, size, direction, reading.last_line + number, first)
         )
         if not chars:
             continue  # whitespace-only runs carry no recoverable secret
-        opacity = span.get("opacity")
-        yield TextSpan(
-            bbox=_bbox(span["bbox"]),
-            text="".join(text for text, _ in glyphs),
-            paint_order=span["seqno"],
-            render_mode=span["type"],
-            opacity=1.0 if opacity is None else float(opacity),
-            chars=chars,
-            size=size,
-            direction=direction,
-            color=_rgb(span.get("color")),
-        )
+        yield _span(raw, "".join(text for text, _ in glyphs), chars)
 
 
 def _rgb(raw) -> Color | None:
@@ -709,10 +722,14 @@ def _same_way_round(polygons) -> bool:
     return len(turns) == 1
 
 
+def _has_block_letters(span: TextSpan) -> bool:
+    return _FULL_BLOCK in span.text and span.render_mode == 0
+
+
 def _block_letters(spans):
     """Text redacted by typing full blocks over it: the letter itself is the cover."""
     for span in spans:
-        if _FULL_BLOCK in span.text and span.render_mode == 0:
+        if _has_block_letters(span):
             for char in span.chars:
                 if char.text == _FULL_BLOCK and char.corners is None:
                     yield ShapeObject(
@@ -729,6 +746,8 @@ def _images(page: pymupdf.Page, operations) -> list[ImageBox]:
     """
     kinds = (*_PAINTED_TYPES, "fill-shade")
     orders = [i for i, (kind, *_) in enumerate(operations) if kind in kinds]
+    if not orders:
+        return []  # get_image_info would read the whole page again to say the same
     known = [_bbox(info["bbox"]) for info in page.get_image_info()]
     if len(orders) == len(known):
         return [
@@ -760,12 +779,13 @@ def all_layers(doc: pymupdf.Document) -> Iterator[bool]:
             _mupdf.pdf_enable_layer(pdf, layer, 0)
 
 
-def _hidden_layers(page: pymupdf.Page, shown: tuple[TextSpan, ...]):
+def _hidden_layers(page: pymupdf.Page, trace: list[dict]):
     """The text that only appears once every layer is switched on."""
     with all_layers(page.parent) as changed:
         if not changed:
             return
-        everything = list(_text_spans(page))
+        everything = list(read_letters(page, page.get_texttrace()))
+    shown = read_letters(page, trace)
     known = Counter(_same_char(char) for span in shown for char in span.chars)
     for span in everything:
         hidden = []
@@ -824,7 +844,8 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
     """
     try:
         with _mupdf_errors() as errors:
-            spans = tuple(_text_spans(page))
+            trace = page.get_texttrace()
+            spans = tuple(_spans(trace))
             operations = page.get_bboxlog()
             images = _images(page, operations)
             painted = [box for _, box, *_ in operations]
@@ -834,13 +855,17 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
             content = PageContent(
                 page_number=page_number,
                 spans=spans,
-                shapes=(*_shapes(page), *_block_letters(spans)),
+                shapes=tuple(_shapes(page)),
                 images=tuple(images),
                 redactions=tuple(_redactions(page)),
                 painted=tuple(painted),
-                hidden_layers=tuple(_hidden_layers(page, spans)),
+                hidden_layers=tuple(_hidden_layers(page, trace)),
                 pixels=PagePixels(page.parent, page_number, _diagnostics_lock),
             )
+            if any(map(_has_block_letters, spans)) or may_hide(content):
+                spans = tuple(read_letters(page, trace))
+                shapes = (*content.shapes, *_block_letters(spans))
+                content = replace(content, spans=spans, shapes=shapes)
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
         return PageContent(
             page_number=page_number,

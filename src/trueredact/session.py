@@ -7,7 +7,7 @@ decides a verdict. Everything returned is plain JSON data.
 import pymupdf
 
 from .core.detector import detect_page
-from .core.extractor import extract_page
+from .core.extractor import extract_page, read_letters
 from .core.fixer import make_fixed_copy, readable_text
 from .core.loader import LoadError, load_bytes
 from .core.models import Finding, Verdict
@@ -61,7 +61,8 @@ class Session:
             self._saw_pictures = self._saw_pictures or bool(content.images)
             found = [f for f in detect_page(content) if f.verdict is not Verdict.CLEAN]
             findings = [_finding_to_dict(f, loaded) for f in found]
-            self._readable[page] = readable_text(content, found)
+            if any(span.chars for span in content.spans):
+                self._readable[page] = readable_text(content.spans, found)
         except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
             found = []
             findings = [_whole_page(page, "unreadable", f"{type(exc).__name__}: {exc}")]
@@ -116,6 +117,8 @@ class Session:
             if entries[name]["verdict"] == "leak" or name in chosen
         }
         damaged = {f["page"] for f in entries.values() if f["code"] == "unreadable"}
+        if wanted:
+            self._read_other_pages()
         copy = make_fixed_copy(
             self._data, wanted, list(self._readable.values()), damaged
         )
@@ -131,6 +134,19 @@ class Session:
             "manual": copy.manual,
             "notes": copy.notes,
         }
+
+    def _read_other_pages(self) -> None:
+        """What a reader sees on the pages where nothing could be hidden. Left out of
+        the scan, because only a fixed copy needs it."""
+        for page in range(1, self._doc.page_count + 1):
+            if page in self._readable:
+                continue
+            try:
+                loaded = self._doc.load_page(page - 1)
+                spans = read_letters(loaded, loaded.get_texttrace())
+                self._readable[page] = readable_text(spans, [])
+            except Exception:  # noqa: BLE001 - its finding already says it is unreadable
+                self._readable[page] = ""
 
     def render(self, page: int, width: int) -> bytes:
         self._check_number(page)

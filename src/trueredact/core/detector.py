@@ -19,6 +19,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from math import hypot, inf
 
 from .geometry import BBox, Grid, Point, area, coverage, intersect, union
@@ -44,6 +45,15 @@ through covered at most 20 percent of a letter and a 2 pt one at most 40. A box 
 slips 2 pt into a line covered a typical letter by 31 to 39 percent. Between the two
 numbers nobody can say, so the result is UNCERTAIN."""
 
+LINE_COVERED = 0.65
+"""Share of a line's height, from the baseline to its tallest letter, that a box must
+hide when it cuts through the line. Ink alone misjudges this: a box over the lower half
+of `Tarrow` hides 78 percent of the small letters, and the row of tops above it can
+still be read. In the tuning files every box meant as half a line hid at most 60
+percent of this height, and no box meant to hide a name cut through its letters at
+all. The small letters of common fonts end at 62 to 73 percent, so from about here only
+the tips of tall letters are left. Tails below the baseline do not count."""
+
 OPAQUE = 0.9
 """Opacity from which any fill hides text."""
 
@@ -59,7 +69,16 @@ _WORK_LIMIT = 2_500_000
 """Comparisons per page before giving up with an UNCERTAIN result. A page of dense
 text under a hundred boxes needs well under one million."""
 
+_GLANCES = 100_000
+"""Box comparisons before a page is read letter by letter without looking further."""
+
+_RULE = 0.12
+"""Table rules and underlines that touch a run of text cannot hide it while together
+they are no higher than this share of the type size: small letters are 0.4 to 0.55 of
+it, and less than 40 percent of a letter does not count as covered."""
+
 _STEPS_ALONG, _STEPS_UP = 5, 8
+_CUT_STEPS = 20
 _MIN_REPEAT = 3
 """Letters a hidden text needs before finding it elsewhere means anything."""
 
@@ -166,9 +185,7 @@ class _Letter:
 
     @property
     def seen(self) -> bool:
-        return (
-            not self.state and self.span.render_mode != 3 and self.span.opacity > 0.05
-        )
+        return not self.state and not _invisible(self.span)
 
 
 @dataclass(slots=True)
@@ -217,6 +234,17 @@ def _letter(char: Char, span: TextSpan) -> _Letter | None:
     return _Letter(char, span, max(size, 0.01), min(reach), max(reach), base)
 
 
+def _height(letter: _Letter) -> tuple[float, float]:
+    """Where the ink starts and ends above the baseline. Tails below it are left out,
+    unless the letter hangs from its origin, as in vertical writing."""
+    dx, dy = letter.span.direction
+    x0, y0, x1, y1 = letter.char.bbox
+    corners = letter.char.corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    heights = [letter.base - (y * dx - x * dy) for x, y in corners]
+    low, high = min(heights), max(heights)
+    return (max(low, 0.0), high) if high > 0.2 * letter.size else (low, high)
+
+
 def _patch(letter: _Letter) -> BBox:
     """The area to look at on the rendered page. A dash or dot is too small to judge
     alone, so it gets a little of its surroundings."""
@@ -251,12 +279,6 @@ class _Page:
     def __init__(self, page: PageContent) -> None:
         self.page = page
         self.work = 0
-        self.letters = [
-            letter
-            for number, span in enumerate(page.spans, 1)
-            for char in (span.chars or _spread(span, number))
-            if (letter := _letter(char, span)) is not None
-        ]
         self.covers = self._make_covers()
         self._index_covers()
         self.painted_grid: Grid | None = None
@@ -266,6 +288,62 @@ class _Page:
         self.image_grid = Grid()
         for index, image in enumerate(self.images):
             self.image_grid.add(index, image.bbox)
+
+    @cached_property
+    def letters(self) -> list[_Letter]:
+        return [
+            letter
+            for number, span in enumerate(self.page.spans, 1)
+            for char in (span.chars or _spread(span, number))
+            if (letter := _letter(char, span)) is not None
+        ]
+
+    def may_hide(self) -> bool:
+        """Is there any text that something could hide? Looks at whole runs of text and
+        at boxes only, so most pages are done without looking at a single letter.
+        """
+        over = [*self.covers, *map(_as_cover, self.see_through + self.unknown)]
+        over += [
+            _Cover(x.bbox, inf if x.paint_order is None else x.paint_order, None)
+            for x in self.images
+        ]
+        over.sort(key=lambda cover: cover.order)
+        backs = self._backs()
+        above, below = Grid(), Grid()
+        for index, cover in enumerate(over):
+            above.add(index, cover.box)
+        for index, shape in enumerate(backs):
+            below.add(index, shape.bbox)
+        steps = 0
+        for span in self.page.spans:
+            if _invisible(span) or (span.color is not None and _is_light(span.color)):
+                return True
+            box, side = _surroundings(span)
+            touching: dict[int, float] = {}
+            for cell in above.lists(box):
+                for index in reversed(cell):
+                    if over[index].order < span.paint_order:
+                        break
+                    steps += 1
+                    if steps > _GLANCES:
+                        return True
+                    shared = intersect(box, over[index].box)
+                    if shared:
+                        touching[index] = shared[side + 2] - shared[side]
+            if sum(touching.values()) > _RULE * span.size:
+                return True
+            if span.color is None:
+                continue
+            for cell in below.lists(box):
+                for index in cell:
+                    steps += 1
+                    if steps > _GLANCES or (
+                        backs[index].paint_order < span.paint_order
+                        and _alike(span.color, backs[index].fill_color)
+                        and intersect(box, backs[index].bbox)
+                    ):
+                        return True
+        return False
 
     def spend(self, amount: int = 1) -> None:
         self.work += amount
@@ -375,6 +453,50 @@ class _Page:
             if share >= TOUCHED:
                 letter.state = _HIDDEN if share >= COVERED else _PARTLY
                 letter.share, letter.covers = share, used
+
+    def check_cut_lines(self) -> None:
+        """A box that ends inside the letters leaves a row of tops or feet to read."""
+        lines: dict[tuple[int, int], list[_Letter]] = defaultdict(list)
+        for letter in self.letters:
+            if (
+                letter.covers
+                and letter.state in (_HIDDEN, _PARTLY)
+                and letter.char.text[0].isalnum()
+                and self.covers[letter.covers[0]].shape is not None
+            ):
+                lines[letter.covers[0], letter.char.line].append(letter)
+        for letters in lines.values():
+            if all(x.share >= 0.999 for x in letters):
+                continue
+            tallest = max(_height(x)[1] for x in letters)
+            tall = [x for x in letters if _height(x)[1] >= 0.9 * tallest]
+            limit = (1 - LINE_COVERED) * tallest
+            if 2 * sum(self._open_height(x) > limit for x in tall) < len(tall):
+                continue
+            for letter in letters:
+                if letter.state == _HIDDEN and self._open_height(letter) > 0:
+                    letter.state = _PARTLY
+
+    def _open_height(self, letter: _Letter) -> float:
+        """How much of the letter's height above the baseline is open from side to
+        side. Zero if no part of it is hidden from side to side, because then the box
+        only slipped onto the letter from the left or right."""
+        dx, dy = letter.span.direction
+        low, high = _height(letter)
+        wide = letter.end - letter.along
+        covers = [self.covers[i] for i in letter.covers]
+        is_open = is_shut = 0
+        for step in range(_CUT_STEPS):
+            down = letter.base - low - (step + 0.5) / _CUT_STEPS * (high - low)
+            hidden = 0
+            for part in (0.2, 0.5, 0.8):
+                along = letter.along + part * wide
+                x, y = along * dx - down * dy, along * dy + down * dx
+                self.spend(len(covers))
+                hidden += any(cover.contains(x, y) for cover in covers)
+            is_open += hidden == 0
+            is_shut += hidden == 3
+        return is_open / _CUT_STEPS * (high - low) if is_shut else 0.0
 
     def drop_disproved_covers(self) -> bool:
         """Check covers against the rendered page. True if any had to go.
@@ -534,7 +656,7 @@ class _Page:
                 if pixels and (over or under or gradient)
                 else None
             )
-            if span.render_mode == 3 or span.opacity <= 0.05:
+            if _invisible(span):
                 # Recognised text lies invisibly on a scan. The scan shows the same
                 # letters, except where somebody blacked them out
                 if look is not None and look[0] and (over or under):
@@ -551,6 +673,16 @@ class _Page:
             if letter.state:
                 letter.share = 1.0
 
+    def _backs(self) -> list[ShapeObject]:
+        """Shapes that text of the same colour vanishes on."""
+        return [
+            s
+            for s in self.page.shapes
+            if s.fill_color is not None
+            and min(s.bbox[2] - s.bbox[0], s.bbox[3] - s.bbox[1]) >= 3
+            and hides(s)
+        ]
+
     def check_same_color(self) -> None:
         """Black on black, white on white: painted last and still invisible."""
         colors = {
@@ -559,13 +691,7 @@ class _Page:
             if s.color is not None and s.render_mode != 3
         }
         pixels = self.page.pixels
-        backs = [
-            s
-            for s in self.page.shapes
-            if s.fill_color is not None
-            and min(s.bbox[2] - s.bbox[0], s.bbox[3] - s.bbox[1]) >= 3
-            and hides(s)
-        ]
+        backs = self._backs()
         twins = {
             c for c in colors if any(_alike(c, s.fill_color) for s in _distinct(backs))
         }
@@ -577,8 +703,7 @@ class _Page:
             if letter.state:
                 continue
             box, span = letter.char.bbox, letter.span
-            invisible = span.render_mode == 3 or span.opacity <= 0.05
-            if invisible:
+            if _invisible(span):
                 if pixels is None or any(
                     intersect(box, self.images[i].bbox)
                     for cell in self.image_grid.lists(box)
@@ -605,9 +730,14 @@ class _Page:
                     ):
                         behind = shape
             same = behind is not None and _alike(span.color, behind.fill_color)
-            if not same and min(span.color) < 0.92:
+            if not same and not _is_light(span.color):
                 continue
             look = pixels.look(_patch(letter)) if pixels else None
+            if pixels and look is not None and look[0] and look[2] - look[1] >= 3:
+                # The same grey is not yet the same colour
+                self.spend(20)
+                if pixels.stands_out(_patch(letter), span.color):
+                    continue
             if (look is None and same) or (look is not None and look[0]):
                 letter.state, letter.share = _HIDDEN, 1.0
                 letter.behind = behind if same else None
@@ -644,6 +774,31 @@ class _Page:
         for letter in hidden:
             if not marked.intersection(letter.covers) and shown(letter):
                 letter.state = "again"
+
+
+def _invisible(span: TextSpan) -> bool:
+    return span.render_mode == 3 or span.opacity <= 0.05
+
+
+def _surroundings(span: TextSpan) -> tuple[BBox, int]:
+    """The box that holds all ink of a run, and the side its height is measured on."""
+    x0, y0, x1, y1 = span.bbox
+    side = 1 if abs(span.direction[0]) >= abs(span.direction[1]) else 0
+    straight = min(abs(span.direction[0]), abs(span.direction[1])) < 0.02
+    height = span.bbox[side + 2] - span.bbox[side]
+    # The font states this box. Some fonts state nonsense, and tilted ink leaves it
+    pad = 0.1 * span.size if straight and height >= 0.8 * span.size else span.size
+    pad = max(pad, 0.5)
+    return (x0 - pad, y0 - pad, x1 + pad, y1 + pad), side
+
+
+def _is_light(color: Color) -> bool:
+    """Could text of this colour vanish on plain paper?"""
+    return min(color) >= 0.92
+
+
+def _as_cover(shape: ShapeObject) -> _Cover:
+    return _Cover(shape.bbox, shape.paint_order, shape)
 
 
 def _distinct(shapes: list[ShapeObject]) -> list[ShapeObject]:
@@ -746,7 +901,11 @@ def _trim(run: list[_Letter]) -> list[_Piece]:
             and not run[last + 1].char.space_before
         ):
             last += 1
-        return [_Piece(run[first : last + 1], _HIDDEN)]
+        return [
+            *_trim(run[:first]),
+            _Piece(run[first : last + 1], _HIDDEN),
+            *_trim(run[last + 1 :]),
+        ]
     if len(run) == 1 and run[0].share < 0.6:
         return []  # the side of a box slipped onto one readable letter
     return [_Piece(run, _PARTLY)]
@@ -1213,8 +1372,15 @@ def _under_picture(piece: _Piece, page: _Page) -> bool:
     return any(intersect(box, image.bbox) for image in page.images)
 
 
+def may_hide(content: PageContent) -> bool:
+    """False if no text on the page can be hidden, which saves reading its letters."""
+    return bool(content.spans) and _Page(content).may_hide()
+
+
 def _covered_text(content: PageContent) -> list[Finding]:
     page = _Page(content)
+    if not page.may_hide():
+        return []
     gave_up = False
     try:
         page.classify()
@@ -1222,6 +1388,7 @@ def _covered_text(content: PageContent) -> list[Finding]:
             if not page.drop_disproved_covers():
                 break
             page.classify()
+        page.check_cut_lines()
         page.check_see_through()
         page.check_pictures()
         page.check_same_color()
@@ -1232,6 +1399,8 @@ def _covered_text(content: PageContent) -> list[Finding]:
     try:
         if gave_up:
             page.work = 0  # what was found so far is still worth reporting
+        elif not any(x.state for x in page.letters):
+            return []
         seen = Grid()
         for index, letter in enumerate(page.letters):
             if letter.seen:
@@ -1306,4 +1475,5 @@ __all__ = [
     "detect_document",
     "detect_page",
     "hides",
+    "may_hide",
 ]

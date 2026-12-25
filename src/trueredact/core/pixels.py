@@ -4,7 +4,9 @@ Geometry decides most cases. The rendered page settles the rest: pictures, unusu
 blending, and text in the same colour as what lies behind it.
 """
 
+from functools import lru_cache
 from itertools import pairwise
+from math import dist
 from threading import Lock
 
 import pymupdf
@@ -21,12 +23,41 @@ _EDGE = 24
 flat scanned area stays below this; grey text on white is far above it."""
 
 _EDGE_SHARE = 0.03
+"""Up to this share of edges is still noise. In a large letter even its own outline is
+less than that, so the count must also stay below one edge for each row or column: the
+two sides of a single stroke already make twice as many."""
 
 _MIN_SIDE = 3
 
+COLOUR_CONTRAST = 40.0
+"""Distance between two colours, in Lab units, from which one is plainly readable on
+the other. Grey alone is blind to colour: pure yellow is 7 grey steps from white, and
+white numbers on yellow are easy to read. Lab distance follows the eye. Tinted papers,
+on which white text cannot be read, lie up to 22 from white (cream), and strong
+yellow, lime or cyan from 50 to 97. In doubt text counts as hidden, so the number sits
+close to the strong colours."""
+
+
+@lru_cache(maxsize=4096)
+def _lab(red: int, green: int, blue: int) -> tuple[float, float, float]:
+    """An sRGB pixel in CIE Lab, where equal distances look equally different."""
+    r, g, b = (
+        v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+        for v in (red / 255, green / 255, blue / 255)
+    )
+    x, y, z = (
+        v ** (1 / 3) if v > 0.008856 else 7.787 * v + 16 / 116
+        for v in (
+            (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505,
+            0.2126 * r + 0.7152 * g + 0.0722 * b,
+            (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089,
+        )
+    )
+    return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+
 
 class PagePixels:
-    """Renders at most twice, and only if somebody asks."""
+    """Renders at most three times, and only if somebody asks."""
 
     def __init__(self, doc: pymupdf.Document, page_number: int, lock: Lock) -> None:
         self._doc = doc
@@ -34,21 +65,20 @@ class PagePixels:
         self._index = page_number - 1
         self._with: tuple | None = None
         self._without: tuple | None = None
+        self._coloured: tuple | None = None
 
     def release(self) -> None:
         """Forget the pictures. A long document would otherwise keep one per page."""
-        self._with = self._without = None
+        self._with = self._without = self._coloured = None
 
-    def _draw(self, page: pymupdf.Page) -> tuple:
+    def _draw(self, page: pymupdf.Page, colorspace=pymupdf.csGRAY) -> tuple:
         rect = page.cropbox
         size = max(rect.width * rect.height, 1.0)
         scale = min(_SCALE, (_MAX_PIXELS / size) ** 0.5)
         with self._lock:
             # Characters are measured before rotation, so the picture is too
             matrix = page.derotation_matrix * pymupdf.Matrix(scale, scale)
-            pixmap = page.get_pixmap(
-                matrix=matrix, colorspace=pymupdf.csGRAY, alpha=False
-            )
+            pixmap = page.get_pixmap(matrix=matrix, colorspace=colorspace, alpha=False)
         return (
             pixmap.samples,
             pixmap.width,
@@ -87,8 +117,17 @@ class PagePixels:
                 self._without = ()
         return self._without
 
+    def _page_in_colour(self) -> tuple:
+        if self._coloured is None:
+            try:
+                page = self._doc.load_page(self._index)
+                self._coloured = self._draw(page, pymupdf.csRGB)
+            except Exception:  # noqa: BLE001 - no picture means no opinion
+                self._coloured = ()
+        return self._coloured
+
     @staticmethod
-    def _rows(picture: tuple, box: BBox) -> list[bytes] | None:
+    def _rows(picture: tuple, box: BBox, bytes_each: int = 1) -> list[bytes] | None:
         if not picture:
             return None
         samples, width, height, stride, scale, left, top = picture
@@ -101,7 +140,8 @@ class PagePixels:
             return None
         if x1 - x0 < _MIN_SIDE or y1 - y0 < _MIN_SIDE:
             return None
-        return [samples[y * stride + x0 : y * stride + x1] for y in range(y0, y1)]
+        first, last = x0 * bytes_each, x1 * bytes_each
+        return [samples[y * stride + first : y * stride + last] for y in range(y0, y1)]
 
     def look(self, box: BBox) -> tuple[bool, int, int] | None:
         """(flat, darkest, lightest) inside the box, or None when it cannot be judged.
@@ -119,7 +159,25 @@ class PagePixels:
             for upper, lower in pairwise(rows)
             for a, b in zip(upper, lower, strict=True)
         )
-        return edges <= _EDGE_SHARE * 2 * len(rows) * len(rows[0]), low, high
+        longest = max(len(rows), len(rows[0]))
+        allowed = min(_EDGE_SHARE * 2 * len(rows) * len(rows[0]), longest)
+        return edges <= allowed, low, high
+
+    def stands_out(self, box: BBox, color: tuple[float, float, float]) -> bool | None:
+        """Is something of this colour on view here, on a clearly other colour? For
+        spots that are flat in grey. None when it cannot be judged."""
+        rows = self._rows(self._page_in_colour(), box, 3)
+        if rows is None:
+            return None
+        ink = _lab(*(round(255 * min(max(c, 0.0), 1.0)) for c in color))
+        far = sorted(
+            dist(ink, _lab(*row[i : i + 3]))
+            for row in rows
+            for i in range(0, len(row), 3)
+        )
+        # The letter fills only part of the spot, so most of it is the background
+        back = far[len(far) * 3 // 4]
+        return back >= COLOUR_CONTRAST and far[0] <= back / 2
 
     @staticmethod
     def grey_of(color: tuple[float, float, float]) -> int:

@@ -14,6 +14,7 @@ page that fails goes back to how it was and its findings are listed for a manual
 import re
 import unicodedata
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -38,7 +39,7 @@ from .extractor import (
     painted_glyphs,
 )
 from .geometry import BBox, intersect
-from .models import Finding, ImageBox, PageContent, Verdict
+from .models import Finding, ImageBox, TextSpan, Verdict
 
 _MAX_ROUNDS = 4
 _MAX_PIXELS = 4_000_000
@@ -590,16 +591,11 @@ _MIN_WEIGHT = 3
 _MAX_DRAWINGS = 5000
 
 
-def readable_text(content: PageContent, findings: list[Finding]) -> str:
+def readable_text(spans: Iterable[TextSpan], findings: list[Finding]) -> str:
     """What a reader can see on a page: everything that no finding calls hidden."""
     hidden = {n for f in findings for c in f.covered for n in c.glyphs}
     letters = sorted(
-        (
-            x
-            for s in content.spans
-            for x in s.chars
-            if not hidden.intersection(x.glyphs)
-        ),
+        (x for s in spans for x in s.chars if not hidden.intersection(x.glyphs)),
         key=lambda x: x.order,
     )
     parts, line = [], None

@@ -31,6 +31,8 @@ class Pixels(Protocol):
 
     def shows_through(self, box: BBox) -> bool | None: ...
 
+    def stands_out(self, box: BBox, color: "Color") -> bool | None: ...
+
     def grey_of(self, color: "Color") -> int: ...
 
     def grey(self, x: float, y: float) -> int | None: ...
@@ -71,7 +73,8 @@ class TextSpan:
     """
     opacity: float
     chars: tuple[Char, ...] = ()
-    """Empty only in hand-built objects; the detector then spreads `text` evenly."""
+    """Empty where nothing on the page could hide this text, because reading single
+    letters is slow. If they are asked for anyway, the detector spreads `text` evenly."""
     size: float = 0.0
     direction: Point = (1.0, 0.0)
     color: Color | None = None

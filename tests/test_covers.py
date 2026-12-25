@@ -178,6 +178,59 @@ def test_text_in_the_colour_of_its_background():
     assert answer(white.tobytes()) == [("covered", "Mary Jones")]
 
 
+def on_paper(fill, picture=False):
+    """White words on a cell of this colour, drawn as a shape or as a picture."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    cell = pymupdf.Rect(40, 40, 300, 70)
+    if picture:
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), False)
+        pix.set_rect(pix.irect, tuple(round(255 * c) for c in fill))
+        page.insert_image(cell, pixmap=pix, keep_proportion=False)
+    else:
+        page.draw_rect(cell, color=None, fill=fill)
+    page.insert_text((50, 60), "Total 117", fontsize=12, color=(1, 1, 1))
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize("picture", [False, True])
+@pytest.mark.parametrize(
+    "fill", [(0.99, 0.91, 0.14), (1, 1, 0), (0, 1, 1)], ids=["heat", "yellow", "cyan"]
+)
+def test_white_text_on_a_bright_colour_is_readable(fill, picture):
+    """In grey these colours are as light as the paper. A reader sees colour."""
+    assert answer(on_paper(fill, picture)) == []
+
+
+@pytest.mark.parametrize("picture", [False, True])
+@pytest.mark.parametrize(
+    "fill", [(1, 1, 1), (1, 1, 0.88), (1, 0.99, 0.82), (0.94, 0.94, 0.94)]
+)
+def test_white_text_on_tinted_paper_is_hidden(fill, picture):
+    assert answer(on_paper(fill, picture)) == [("covered", "Total 117")]
+
+
+@pytest.mark.parametrize("size", [12, 40, 90, 200])
+def test_large_white_numbers_on_their_shadow_picture_are_readable(size):
+    """A letter 90 pt high is mostly plain area. Its outline still shows it."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=300)
+    page.draw_rect(page.rect, color=None, fill=(0.9, 0.1, 0.15))
+    shade = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8), False)
+    shade.set_rect(shade.irect, (200, 25, 35))
+    page.insert_image(pymupdf.Rect(20, 20, 580, 280), pixmap=shade)
+    page.insert_text((60, 250), "7.25", fontsize=size, color=(1, 1, 1))
+    assert answer(doc.tobytes()) == []
+
+
+@pytest.mark.parametrize("size", [12, 90])
+def test_large_white_text_on_white_paper_is_hidden(size):
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=300)
+    page.insert_text((60, 250), "7.25", fontsize=size, color=(1, 1, 1))
+    assert answer(doc.tobytes()) == [("covered", "7.25")]
+
+
 def test_white_text_on_a_dark_bar_is_readable():
     doc = pymupdf.open()
     page = doc.new_page(width=400, height=300)
@@ -247,6 +300,36 @@ def test_a_soft_mask_is_not_taken_for_a_page_sized_box():
 def test_a_line_covered_halfway_up_is_uncertain():
     drawing = f"0 g {LEFT} {300 - Y} {WIDE} 4 re f"
     assert answer(build(drawing)) == [("partly_covered", "John Smith")]
+
+
+@pytest.mark.parametrize("up", [3.5, 4.4, 5.4])
+def test_a_box_over_the_lower_half_leaves_a_readable_name(up):
+    """The box hides up to 86 percent of a small letter and half of a tall one. The
+    upper half of a line is the part people read by."""
+    drawing = f"0 g {LEFT} {LOW} {WIDE} {300 - Y + up - LOW} re f"
+    assert answer(build(drawing)) == [("partly_covered", "John Smith")]
+
+
+def test_a_box_that_leaves_only_the_tips_of_tall_letters_is_a_leak():
+    drawing = f"0 g {LEFT} {LOW} {WIDE} {300 - Y + 6.6 - LOW} re f"
+    assert answer(build(drawing)) == [("covered", "John Smith")]
+
+
+@pytest.mark.parametrize("bottom", [0, 0.6])
+def test_a_box_that_leaves_only_the_tails_is_a_leak(bottom):
+    line = "Dear Peggy Quigley, hello office"
+    end = X + pymupdf.get_text_length("Dear Peggy Quigley", fontsize=12)
+    drawing = f"0 g {LEFT} {300 - Y + bottom} {end - LEFT} 10 re f"
+    assert answer(build(drawing, line=line)) == [("covered", "Peggy Quigley")]
+
+
+def test_one_whole_box_and_one_half_box_are_judged_apart():
+    half = LEFT + pymupdf.get_text_length("John ", fontsize=12)
+    drawing = (
+        f"0 g {LEFT} {LOW} {half - 1 - LEFT} 14 re f "
+        f"{half} {LOW} {RIGHT - half} {300 - Y + 4 - LOW} re f"
+    )
+    assert answer(build(drawing)) == [("covered", "John"), ("partly_covered", "Smith")]
 
 
 def test_the_same_name_readable_elsewhere_is_uncertain():
@@ -479,6 +562,24 @@ def test_malformed_unicode_survives_the_json_report(tmp_path):
     out = tmp_path / "report.json"
     report_json.write(ScanReport("a.pdf", 1, tuple(findings), "now"), out)
     assert json.loads(out.read_text(encoding="utf-8"))["has_leak"] is True
+
+
+def test_letters_are_only_read_where_something_could_hide_them():
+    """Reading single letters is most of the work, so plain pages go without."""
+
+    def letters(data):
+        doc = pymupdf.open("pdf", data)
+        return sum(len(span.chars) for span in extract_page(doc[0], 1).spans)
+
+    assert letters(build(HARMLESS["underline"])) == 0
+    assert letters(build(f"0 g 0 {HIGH + 4} 400 20 re f")) == 0
+    assert letters(build(HIDING["black box"])) == len(LINE.replace(" ", ""))
+    assert letters(build(annotate=lambda page: _highlight(page, (1, 1, 0)))) > 0
+
+
+def test_a_box_made_of_thin_lines_is_found():
+    lines = " ".join(f"{LEFT} {LOW + i / 2} {WIDE} 0.52 re f" for i in range(28))
+    assert answer(build(f"0 g {lines}")) == [("covered", "John Smith")]
 
 
 def dense(count, crossing=False):
