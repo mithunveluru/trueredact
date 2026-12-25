@@ -13,6 +13,10 @@ APPS="$HOME/.local/share/applications"
 ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
 DESKTOP="$APPS/trueredact.desktop"
 ICON="$ICONS/trueredact.svg"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/pyproject.toml")"
+# The released package has the window built in. Set TRUEREDACT_WHEEL to use a
+# package file that is already on this computer.
+WHEEL="${TRUEREDACT_WHEEL:-https://github.com/mithunveluru/trueredact/releases/download/v$VERSION/trueredact-$VERSION-py3-none-any.whl}"
 
 fail() {
   printf 'error: %s\n' "$@" >&2
@@ -50,6 +54,50 @@ uninstall() {
   done
   if exists "$BIN" && command -v pipx >/dev/null; then
     echo "If you installed it with pipx, run: pipx uninstall trueredact"
+  fi
+}
+
+pip_install() {
+  PIP_DISABLE_PIP_VERSION_CHECK=1 "$PREFIX/bin/python" -m pip install --quiet "$1"
+}
+
+has_node() {
+  command -v npm >/dev/null && node -e '
+    const [major, minor] = process.versions.node.split(".").map(Number)
+    process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)' 2>/dev/null
+}
+
+# Builds the window in a copy, so nothing is left behind in this folder
+build_window() {
+  local name
+  mkdir -p "$WORK/web"
+  cp -R "$REPO/pyproject.toml" "$REPO/README.md" "$REPO/LICENSE" "$REPO/src" "$WORK/"
+  for name in "$REPO"/web/* "$REPO"/web/.npmrc; do
+    case "${name##*/}" in node_modules | dist | test-results) continue ;; esac
+    cp -R "$name" "$WORK/web/"
+  done
+  rm -rf "$WORK/web/public/engine"
+  (cd "$WORK/web" && npm ci --no-audit --no-fund --loglevel=error &&
+    node scripts/build-local.mjs) >"$WORK/log" 2>&1 || { tail -n 15 "$WORK/log" >&2; return 1; }
+}
+
+has_window() {
+  "$PREFIX/bin/python" -c \
+    'import sys; from trueredact.web import find_app; sys.exit(find_app() is None)'
+}
+
+# The window needs built files that are not in git. They come from the first of: this
+# folder, the release of this version, a build with Node. Without any of them the
+# commands are installed alone, and the end of this script says so.
+install_package() {
+  if [ -f "$REPO/src/trueredact/app/index.html" ]; then
+    pip_install "$REPO"
+  elif pip_install "$WHEEL" 2>/dev/null; then
+    echo "Installed the released version $VERSION"
+  elif has_node && echo "Building the window with Node, this can take a minute" && build_window; then
+    pip_install "$WORK"
+  else
+    pip_install "$REPO"
   fi
 }
 
@@ -98,14 +146,20 @@ echo "Installing TrueRedact with $PYTHON"
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX" "$BINDIR"
 touch "$MARKER"
-trap 'rm -rf "$PREFIX"; echo "error: the installation did not finish" >&2' EXIT
+WORK="$(mktemp -d)"
+trap 'rm -rf "$PREFIX" "$WORK"; echo "error: the installation did not finish" >&2' EXIT
 "$PYTHON" -m venv "$PREFIX"
-PIP_DISABLE_PIP_VERSION_CHECK=1 "$PREFIX/bin/python" -m pip install --quiet "$REPO"
+install_package
 "$PREFIX/bin/trueredact" --help >/dev/null
 trap - EXIT
+rm -rf "$WORK"
+if has_window; then window=yes; else window=""; fi
 ln -sf "$PREFIX/bin/trueredact" "$BIN"
 
-if [ "$(uname -s)" = Linux ]; then
+if [ -z "$window" ] && desktop_is_ours; then
+  rm -f "$DESKTOP" "$ICON" # from an earlier version, it would open nothing now
+  refresh_menu
+elif [ "$(uname -s)" = Linux ] && [ -n "$window" ]; then
   if exists "$DESKTOP" && ! desktop_is_ours; then
     echo "Kept your own $DESKTOP, so no menu entry was added."
   else
@@ -132,10 +186,18 @@ fi
 
 echo
 echo "Done."
-echo "  Check a file:     trueredact scan file.pdf"
-echo "  Open the window:  trueredact ui"
-if desktop_is_ours; then
-  echo "                    or search your applications for \"TrueRedact\""
+echo "  Check a file:      trueredact scan file.pdf"
+echo "  Get a fixed copy:  trueredact fix file.pdf"
+if [ -n "$window" ]; then
+  echo "  Open the window:   trueredact ui"
+  if desktop_is_ours; then
+    echo "                     or search your applications for \"TrueRedact\""
+  fi
+else
+  echo
+  echo "The window (trueredact ui) is NOT installed. Its files come with a release, and"
+  echo "version $VERSION could not be downloaded. To build them here instead, install"
+  echo "Node 22.12 or newer from https://nodejs.org and run ./install.sh again."
 fi
 case ":$PATH:" in
   *":$BINDIR:"*) ;;
