@@ -1,0 +1,175 @@
+"""One checked document, seen the way an interface needs it.
+
+The browser build and the local window both drive this class, so neither ever
+decides a verdict. Everything returned is plain JSON data.
+"""
+
+import pymupdf
+
+from .core.detector import detect_page
+from .core.extractor import extract_page
+from .core.loader import LoadError, load_bytes
+from .core.models import Finding, Verdict
+
+SCHEMA = 2
+
+_MAX_RENDER_WIDTH = 4000
+_MAX_RENDER_PIXELS = 16_000_000
+"""About 48 MB of raw pixels, which a phone browser can still hold."""
+
+
+class EngineError(Exception):
+    """The file cannot be checked. `code` is one of not_pdf, locked, damaged,
+    too_large, too_many_pages or empty."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+
+
+class Session:
+    def __init__(self, data: bytes, *, max_pages: int, max_bytes: int) -> None:
+        try:
+            self._doc = load_bytes(bytes(data), max_bytes=max_bytes, max_pages=max_pages)
+        except LoadError as exc:
+            raise EngineError(exc.code, str(exc)) from exc
+        self._pages: dict[int, dict] = {}
+        self._saw_pictures = False
+
+    def info(self) -> dict:
+        pages = []
+        for number in range(1, self._doc.page_count + 1):
+            try:
+                rect = self._doc.load_page(number - 1).rect
+                size = (rect.width, rect.height)
+            except Exception:  # noqa: BLE001 - scan_page reports the broken page
+                size = (612.0, 792.0)
+            pages.append({"page": number, "width": size[0], "height": size[1]})
+        return {"page_count": self._doc.page_count, "pages": pages}
+
+    def scan_page(self, page: int) -> dict:
+        self._check_number(page)
+        try:
+            loaded = self._doc.load_page(page - 1)
+            content = extract_page(loaded, page)
+            self._saw_pictures = self._saw_pictures or bool(content.images)
+            findings = [
+                _finding_to_dict(f, loaded)
+                for f in detect_page(content)
+                if f.verdict is not Verdict.CLEAN
+            ]
+        except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
+            findings = [_whole_page(page, "unreadable", f"{type(exc).__name__}: {exc}")]
+        for index, finding in enumerate(findings, 1):
+            finding["id"] = f"p{page}-{index}"
+        self._pages[page] = {
+            "page": page,
+            "verdict": _worst(findings),
+            "hidden_words": _hidden_words(findings),
+            "findings": findings,
+        }
+        return self._pages[page]
+
+    def result(self) -> dict:
+        findings = [f for n in sorted(self._pages) for f in self._pages[n]["findings"]]
+        verdict = _worst(findings)
+        complete = len(self._pages) == self._doc.page_count
+        if verdict == "clean" and not complete:
+            verdict = "uncertain"
+        return {
+            "schema": SCHEMA,
+            "verdict": verdict,
+            "page_count": self._doc.page_count,
+            "pages_checked": len(self._pages),
+            "hidden_words": _hidden_words(findings),
+            "findings": findings,
+            "not_checked": self._not_checked(complete),
+        }
+
+    def render(self, page: int, width: int) -> bytes:
+        self._check_number(page)
+        loaded = self._doc.load_page(page - 1)
+        rect = loaded.rect
+        scale = min(max(int(width), 1), _MAX_RENDER_WIDTH) / rect.width
+        pixels = rect.width * rect.height * scale * scale
+        if pixels > _MAX_RENDER_PIXELS:
+            scale *= (_MAX_RENDER_PIXELS / pixels) ** 0.5
+        return loaded.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
+
+    def close(self) -> None:
+        if not self._doc.is_closed:
+            self._doc.close()
+
+    def _check_number(self, page: int) -> None:
+        if not 1 <= page <= self._doc.page_count:
+            raise ValueError(f"page {page} is outside 1..{self._doc.page_count}")
+
+    def _not_checked(self, complete: bool) -> list[str]:
+        codes = []
+        if self._saw_pictures or not complete:
+            codes.append("pictures")
+        if self._doc.embfile_count():
+            codes.append("attachments")
+        details = {k: v for k, v in (self._doc.metadata or {}).items() if k not in _TECHNICAL}
+        if any(details.values()):
+            codes.append("properties")
+        codes.append("uncovered_names")
+        return codes
+
+
+_TECHNICAL = ("format", "encryption")
+
+
+def _worst(findings: list[dict]) -> str:
+    verdicts = {f["verdict"] for f in findings}
+    return next((v for v in ("leak", "uncertain") if v in verdicts), "clean")
+
+
+def _hidden_words(findings: list[dict]) -> int:
+    return sum(f["words"] for f in findings if f["verdict"] == "leak")
+
+
+def _whole_page(page: int, code: str, reason: str) -> dict:
+    return {
+        "page": page,
+        "verdict": "uncertain",
+        "code": code,
+        "text": "",
+        "words": 0,
+        "boxes": [],
+        "cover": [],
+        "fixable": False,
+        "reason": reason,
+    }
+
+
+def _finding_to_dict(finding: Finding, page: pymupdf.Page) -> dict:
+    text = finding.recovered_text or ""
+    leak = finding.verdict is Verdict.FAKE_REDACTION
+    if leak:
+        code = "covered" if finding.shape else "redact_mark"
+    elif not finding.covered:
+        code = "no_text" if "no extractable text" in finding.reason else "unreadable"
+    else:
+        code = "order_unknown" if finding.shape else "image_over"
+    return {
+        "page": finding.page_number,
+        "verdict": "leak" if leak else "uncertain",
+        "code": code,
+        "text": text,
+        "words": len(text.split()),
+        "boxes": [_displayed(c.bbox, page) for c in finding.covered],
+        "cover": [_displayed(finding.shape.bbox, page)] if finding.shape else [],
+        "fixable": bool(finding.covered),
+        "reason": finding.reason,
+    }
+
+
+def _displayed(box, page: pymupdf.Page) -> list[float]:
+    """Page space to fractions of the page as shown, rotation applied."""
+    rect = pymupdf.Rect(box) * page.rotation_matrix
+    width, height = page.rect.width, page.rect.height
+    return [
+        round(min(max(value, 0.0), 1.0), 6)
+        for value in (rect.x0 / width, rect.y0 / height, rect.x1 / width, rect.y1 / height)
+    ]
