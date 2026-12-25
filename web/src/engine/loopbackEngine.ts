@@ -43,7 +43,9 @@ export class LoopbackEngine implements Engine {
 
   async fix(include: string[]): Promise<FixResult> {
     const report = await this.json<FixReport>('POST', 'api/fix', JSON.stringify(include))
-    const file = report.ok ? await (await this.request('GET', 'api/fixed')).blob() : null
+    // There is a file only when every check passed. `ok` also asks for no leak left.
+    const passed = Object.values(report.checks).every(Boolean)
+    const file = passed ? await (await this.request('GET', 'api/fixed')).blob() : null
     return { ...report, file }
   }
 

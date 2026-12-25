@@ -11,7 +11,7 @@ export default ts.config(
     languageOptions: { parserOptions: { projectService: true } },
   },
   {
-    files: ['scripts/*.mjs'],
+    files: ['scripts/*.mjs', 'tests/*.mjs'],
     languageOptions: {
       globals: {
         console: 'readonly',

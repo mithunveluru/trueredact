@@ -3,9 +3,6 @@ import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
-// GitHub Pages serves the site from /trueredact/, the local program from /.
-const base = process.env.TRUEREDACT_BASE ?? '/'
-
 // A static host cannot send headers, so the policy is a meta tag. The worker inherits it
 // because it is started from a blob, see src/engine/workerEngine.ts.
 const POLICY = [
@@ -59,7 +56,8 @@ const serviceWorker = (): Plugin => ({
 })
 
 export default defineConfig({
-  base,
+  // Relative, so one build works at /trueredact/ on GitHub Pages and at / in the local program.
+  base: './',
   plugins: [react(), policy(), serviceWorker()],
   worker: { format: 'es' },
   build: { target: ['chrome111', 'firefox115', 'safari16.4'], assetsInlineLimit: 0 },
