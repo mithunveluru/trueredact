@@ -29,10 +29,29 @@ test('cancel answers within a second, also on a page that never ends', async ({ 
   await page.goto('./')
   await choose(page, pdf('ten_pages'))
   await expect(page.getByText('Page 3 of 10').first()).toBeVisible()
-  const before = Date.now()
+  // Timed inside the page, from the click to the first frame with the start page on it.
+  // A stopwatch out here would also count how often the test looks.
+  const answer = page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        document.addEventListener(
+          'click',
+          (event) => {
+            const look = () =>
+              document.querySelector('main[data-view=start]')
+                ? resolve(performance.now() - event.timeStamp)
+                : requestAnimationFrame(look)
+            requestAnimationFrame(look)
+          },
+          { capture: true, once: true },
+        )
+      }),
+  )
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(view(page, 'start')).toBeVisible()
-  expect(Date.now() - before).toBeLessThan(1000)
+  const ms = await answer
+  console.log(`cancel answered in ${Math.round(ms)} ms`)
+  expect(ms).toBeLessThan(1000)
   // The stuck worker is replaced on its own.
   await ready(page)
   await choose(page, pdf('fake_redacted'))
