@@ -78,7 +78,9 @@ def plain_summary(report: ScanReport) -> dict:
     }
 
 
-def scan_bytes(data: bytes, *, max_pages: int, max_file_size_mb: int) -> tuple[dict, str]:
+def scan_bytes(
+    data: bytes, *, max_pages: int, max_file_size_mb: int
+) -> tuple[dict, str]:
     """Scan uploaded bytes, returning the plain summary and the full HTML report.
 
     The upload is written to a private temporary file rather than kept in memory
@@ -293,9 +295,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         # The page has no external references
-        self.send_header("Content-Security-Policy", "default-src 'none'; "
-                         "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-                         "img-src data:; connect-src 'self'")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; "
+            "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "img-src data:; connect-src 'self'",
+        )
         self.end_headers()
         self.wfile.write(body)
 
