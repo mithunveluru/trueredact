@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 
 const hasFiles = (event: DragEvent) => !!event.dataTransfer?.types.includes('Files')
 
 /** The whole window takes a file. Returns whether one is being held over it. */
 export function useFileDrop(onFile: (file: File) => void, enabled: boolean) {
   const [dragging, setDragging] = useState(false)
-  useEffect(() => {
+  // Before the first paint: a file let go on a page that can be seen must never be lost.
+  useLayoutEffect(() => {
     if (!enabled) return
     const over = (event: DragEvent) => {
       if (!hasFiles(event)) return

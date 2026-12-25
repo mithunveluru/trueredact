@@ -157,3 +157,18 @@ Session.fix = _slow`,
   await expect(view(page, 'start')).toBeVisible()
   expect(downloads).toBe(0)
 })
+
+test('a file dropped the moment the page appears is not lost', async ({ page }) => {
+  await page.addInitScript(() => {
+    new MutationObserver((_, watch) => {
+      if (!document.querySelector('main')) return
+      watch.disconnect()
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(new File(['words'], 'early.pdf'))
+      const init = { dataTransfer, bubbles: true, cancelable: true }
+      document.body.dispatchEvent(new DragEvent('drop', init))
+    }).observe(document, { childList: true, subtree: true })
+  })
+  await page.goto('./')
+  await expect(heading(page)).toHaveText('This file is not a PDF')
+})
