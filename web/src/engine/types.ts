@@ -10,6 +10,7 @@ export type FindingCode =
   | 'image_over'
   | 'order_unknown'
   | 'blend_unknown'
+  | 'hidden_layer'
   | 'no_text'
   | 'unreadable'
   | 'limit'

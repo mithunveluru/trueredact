@@ -7,7 +7,7 @@ export function Header() {
   const { t, language, setLanguage } = useI18n()
   return (
     <header className="header">
-      <p className="wordmark" translate="no">
+      <p className="wordmark" translate="no" dir="ltr">
         True<span>Redact</span>
       </p>
       <label className="language">

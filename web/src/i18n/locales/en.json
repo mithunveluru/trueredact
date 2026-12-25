@@ -73,6 +73,7 @@
   "finding.image_over": "A picture may cover this text",
   "finding.order_unknown": "We could not tell if this text is covered",
   "finding.blend_unknown": "We could not tell if this box is see-through",
+  "finding.hidden_layer": "Text on a layer that is switched off",
   "finding.no_text": "This page is a picture, so there is no text to check",
   "finding.unreadable": "This page could not be read",
   "finding.limit": "There is too much on this page to check it all",

@@ -9,19 +9,10 @@ import {
   type ReactNode,
 } from 'react'
 import en from './locales/en.json'
+import { LANGUAGES, type Language } from './names'
 
-export const LANGUAGES = {
-  en: 'English',
-  es: 'Español',
-  fr: 'Français',
-  de: 'Deutsch',
-  'pt-BR': 'Português (Brasil)',
-  hi: 'हिन्दी',
-  ar: 'العربية',
-  ja: '日本語',
-} as const
+export { LANGUAGES, type Language }
 
-export type Language = keyof typeof LANGUAGES
 type Messages = Record<string, string | Partial<Record<Intl.LDMLPluralRule, string>>>
 type English = typeof en
 type PluralKey = { [K in keyof English]: English[K] extends string ? never : K }[keyof English]
