@@ -1,0 +1,198 @@
+import { expect, test, type Page } from '@playwright/test'
+import {
+  breakEngine,
+  checked,
+  choose,
+  expectAccessible,
+  expectNothingCutOff,
+  heading,
+  pdf,
+  primary,
+  view,
+  ready,
+} from './helpers'
+
+/** Light, dark and right to left, in the state the page is in now. */
+async function inEveryLook(page: Page, state: string) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    await expectAccessible(page, `${state} ${colorScheme}`)
+  }
+  await expectNothingCutOff(page, state)
+  await page.getByRole('combobox').selectOption('ar')
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  await expectAccessible(page, `${state} right to left`)
+  await expectNothingCutOff(page, `${state} right to left`)
+  await page.getByRole('combobox').selectOption('en')
+  await expect(page.locator('html')).toHaveAttribute('dir', 'ltr')
+}
+
+test.describe('with one loaded engine', () => {
+  test.describe.configure({ mode: 'serial' })
+  let page: Page
+  test.beforeAll(async ({ browser }, info) => {
+    page = await browser.newPage(info.project.use)
+    await page.goto('./')
+    await ready(page)
+  })
+  test.afterAll(() => page.close())
+
+  test('start', async () => {
+    await inEveryLook(page, 'start')
+    await page.getByText('How do I know?').click()
+    await inEveryLook(page, 'start explained')
+  })
+
+  test('leak, with the text hidden until it is asked for', async () => {
+    await page.getByRole('button', { name: 'Try an example' }).click()
+    await expect(heading(page)).toHaveText('6 hidden words can still be read')
+    await expect(page.locator('body')).not.toContainText('Maria Keller')
+    await inEveryLook(page, 'leak')
+    await page.getByRole('button', { name: 'Show the text of spot 1' }).click()
+    await expect(page.locator('.evidence')).toHaveText('Maria Keller')
+    await expect(page.locator('.letters')).toHaveText('Maria Keller')
+    await page.getByRole('button', { name: 'Show all' }).click()
+    await expect(page.locator('.evidence')).toHaveText([
+      'Maria Keller',
+      'Tom Okafor',
+      '18,400 euros',
+    ])
+    await inEveryLook(page, 'leak shown')
+  })
+
+  test('fixed', async () => {
+    await primary(page).click()
+    await expect(heading(page)).toHaveText('Checked again. The hidden text is gone.')
+    await expect(page.locator('.checks li')).toHaveCount(3)
+    await expect(page.locator('.close-up img')).toHaveCount(2)
+    await inEveryLook(page, 'fixed')
+    await page.getByRole('button', { name: 'Check another file' }).click()
+    await expect(view(page, 'start')).toBeVisible()
+  })
+
+  test('clean, with one line about what was not checked', async () => {
+    await checked(page, pdf('clean'))
+    await expect(heading(page)).toHaveText('No hidden text found')
+    await expect(page.getByText(/^Not checked: .*names that were never covered\.$/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Download fixed copy' })).toHaveCount(0)
+    await inEveryLook(page, 'clean')
+  })
+
+  test('uncertain, and only a ticked place gets into the fixed copy', async () => {
+    await choose(page, pdf('image_cover'))
+    await expect(heading(page)).toHaveText('We could not check everything')
+    await inEveryLook(page, 'uncertain')
+    const fix = page.getByRole('button', { name: 'Download fixed copy' })
+    await expect(fix).toHaveCount(0)
+    await page.getByRole('checkbox', { name: 'Remove this too' }).first().check()
+    await expect(fix).toBeVisible()
+  })
+
+  test('a scanned picture with no text', async () => {
+    await choose(page, pdf('scanned'))
+    await expect(heading(page)).toHaveText('We could not check everything')
+    await expect(page.getByText('This page is a picture')).toBeVisible()
+    await inEveryLook(page, 'no text')
+  })
+
+  test('a page that cannot be read is shown next to the leaks', async () => {
+    await choose(page, pdf('corrupt_middle_page'))
+    await expect(view(page, 'result')).toBeVisible()
+    await expect(page.getByText('This page could not be read')).toBeVisible()
+    await inEveryLook(page, 'unreadable page')
+  })
+
+  const problems = {
+    not_pdf: 'This file is not a PDF',
+    encrypted: 'This PDF has a password',
+    damaged: 'This PDF is damaged',
+    too_large: 'This file is too large to check here',
+    too_many_pages: 'This file has too many pages to check here',
+    empty: 'This file is empty',
+  }
+  for (const [name, title] of Object.entries(problems)) {
+    test(`problem: ${title}`, async () => {
+      await choose(page, pdf(name))
+      await expect(heading(page)).toHaveText(title)
+      await expect(primary(page)).toHaveCount(1)
+      await inEveryLook(page, name)
+    })
+  }
+
+  test('markup in a file name or in the PDF stays text', async () => {
+    const name = '<img src=x onerror=window.hacked=1>.pdf'
+    await page.locator('input[type=file]').setInputFiles({
+      name,
+      mimeType: 'application/pdf',
+      buffer: (await import('node:fs')).readFileSync(pdf('hostile')),
+    })
+    await expect(view(page, 'result')).toBeVisible()
+    await expect(page.locator('bdi')).toHaveText(name)
+    await page.getByRole('button', { name: 'Show the text of spot 1' }).click()
+    await expect(page.locator('.evidence')).toContainText('onerror')
+    await expect(page.locator('main img[src="x"]')).toHaveCount(0)
+    expect(await page.evaluate(() => 'hacked' in window)).toBe(false)
+  })
+})
+
+test('checking', async ({ page }) => {
+  await breakEngine(
+    page,
+    `
+import time as _time
+_scan = Session.scan_page
+def _slow(self, page):
+    if page == 2:
+        _time.sleep(20)
+    return _scan(self, page)
+Session.scan_page = _slow`,
+  )
+  await page.goto('./')
+  await choose(page, pdf('ten_pages'))
+  await expect(page.getByText('Page 2 of 10').first()).toBeVisible()
+  await expect(page.getByText('1 spot found so far')).toBeVisible()
+  await inEveryLook(page, 'checking')
+})
+
+test('the engine cannot be downloaded, then it can', async ({ page }) => {
+  await page.route('**/python_stdlib.zip', (route) => route.abort())
+  await page.goto('./')
+  await choose(page, pdf('fake_redacted'))
+  await expect(heading(page)).toHaveText('The checker did not load')
+  await inEveryLook(page, 'load failed')
+  await page.unroute('**/python_stdlib.zip')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(heading(page)).toHaveText('1 hidden word can still be read')
+})
+
+test('offline on the first visit', async ({ page, context }) => {
+  await page.route('**/engine/**', (route) => route.abort())
+  await page.goto('./')
+  await context.setOffline(true)
+  await choose(page, pdf('fake_redacted'))
+  await expect(heading(page)).toHaveText('You are offline')
+  await inEveryLook(page, 'offline')
+})
+
+test('a browser that is too old', async ({ page }) => {
+  await page.addInitScript(() => Reflect.deleteProperty(window, 'DecompressionStream'))
+  await page.goto('./')
+  await expect(heading(page)).toHaveText('This browser is too old')
+  await inEveryLook(page, 'old browser')
+})
+
+test('the fixed copy does not pass its checks', async ({ page }) => {
+  await breakEngine(
+    page,
+    `
+def _refuse(self, include):
+    checks = {"rescan": True, "text_gone": False, "neighbours_kept": True}
+    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": []}
+Session.fix = _refuse`,
+  )
+  await page.goto('./')
+  await checked(page, pdf('fake_redacted'))
+  await primary(page).click()
+  await expect(page.getByRole('alert')).toContainText('No fixed copy this time')
+  await inEveryLook(page, 'no fixed copy')
+})

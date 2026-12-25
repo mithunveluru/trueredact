@@ -1,0 +1,102 @@
+import { expect, test } from '@playwright/test'
+import { breakEngine, choose, drop, heading, pdf, view, ready } from './helpers'
+
+const STUCK = `
+import time as _time
+_scan = Session.scan_page
+def _stuck(self, page):
+    if self._doc.page_count == 10 and page == 3:
+        _time.sleep(600)
+    return _scan(self, page)
+Session.scan_page = _stuck`
+
+test('cancel answers within a second, also on a page that never ends', async ({ page }) => {
+  await breakEngine(page, STUCK)
+  await page.goto('./')
+  await choose(page, pdf('ten_pages'))
+  await expect(page.getByText('Page 3 of 10').first()).toBeVisible()
+  const before = Date.now()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(view(page, 'start')).toBeVisible()
+  expect(Date.now() - before).toBeLessThan(1000)
+  // The stuck worker is replaced on its own.
+  await ready(page)
+  await choose(page, pdf('fake_redacted'))
+  await expect(heading(page)).toHaveText('1 hidden word can still be read')
+})
+
+test('a second file replaces the first while it is checked', async ({ page }) => {
+  await breakEngine(page, STUCK)
+  await page.goto('./')
+  await drop(page, pdf('ten_pages'))
+  await expect(page.getByText('Page 3 of 10').first()).toBeVisible()
+  await drop(page, pdf('fake_redacted'))
+  await expect(heading(page)).toHaveText('1 hidden word can still be read')
+  await expect(page.getByText('fake_redacted.pdf')).toBeVisible()
+  await page.waitForTimeout(1500)
+  await expect(heading(page)).toHaveText('1 hidden word can still be read')
+})
+
+test('a crashed engine restarts and the file can be tried again', async ({ page }) => {
+  await breakEngine(
+    page,
+    `
+import ctypes as _ctypes
+_scan = Session.scan_page
+def _crash(self, page):
+    if self._doc.page_count == 10:
+        _ctypes.CFUNCTYPE(None)(123456789)()
+    return _scan(self, page)
+Session.scan_page = _crash`,
+  )
+  await page.goto('./')
+  await choose(page, pdf('ten_pages'))
+  await expect(heading(page)).toHaveText('The check stopped before the end')
+  await choose(page, pdf('fake_redacted'))
+  await expect(heading(page)).toHaveText('1 hidden word can still be read')
+})
+
+test('sixty pages: one page image at a time and the page still answers', async ({ page }) => {
+  test.setTimeout(300_000)
+  await page.addInitScript(() => {
+    const live = new Set<string>()
+    const store = window as unknown as { live: Set<string>; longest: number }
+    store.live = live
+    store.longest = 0
+    const create = URL.createObjectURL.bind(URL)
+    const revoke = URL.revokeObjectURL.bind(URL)
+    URL.createObjectURL = (blob: Blob) => {
+      const url = create(blob)
+      if (blob.type === 'image/png') live.add(url)
+      return url
+    }
+    URL.revokeObjectURL = (url) => {
+      live.delete(url)
+      revoke(url)
+    }
+    let last = performance.now()
+    setInterval(() => {
+      store.longest = Math.max(store.longest, performance.now() - last)
+      last = performance.now()
+    }, 20)
+  })
+  const held = () => page.evaluate(() => (window as unknown as { live: Set<string> }).live.size)
+  await page.goto('./')
+  await ready(page)
+  await page.evaluate(() => ((window as unknown as { longest: number }).longest = 0))
+  await choose(page, pdf('sixty_pages'))
+  await expect(heading(page)).toHaveText('120 hidden words can still be read', {
+    timeout: 240_000,
+  })
+  const longest = await page.evaluate(() => (window as unknown as { longest: number }).longest)
+  expect(longest).toBeLessThan(1000)
+  await expect(page.locator('.item')).toHaveCount(50)
+  for (let i = 0; i < 6; i++) {
+    await page.getByRole('button', { name: 'Next page' }).click()
+    await expect(page.locator('.page img')).toBeVisible()
+    expect(await held()).toBeLessThanOrEqual(1)
+  }
+  await page.getByRole('button', { name: 'Check another file' }).click()
+  await expect(view(page, 'start')).toBeVisible()
+  expect(await held()).toBe(0)
+})
