@@ -529,3 +529,91 @@ def test_too_much_work_is_said_out_loud_and_keeps_what_was_found():
     assert findings[-1].code == "limit"
     assert findings[-1].verdict is Verdict.UNCERTAIN
     assert findings[0].verdict is Verdict.FAKE_REDACTION
+
+
+# ------------------------------------------------------------------------- layers
+
+
+def layered(on=False):
+    """The name is on a layer of its own. Switched off, no viewer shows it."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((50, 60), "Dear reader", fontsize=12)
+    layer = doc.add_ocg("Draft", on=on)
+    page.insert_text((50, 90), "Mary Jones", fontsize=12, oc=layer)
+    page.insert_text((50, 120), "Carl Young", fontsize=12, oc=layer)
+    return doc.tobytes()
+
+
+def test_text_on_a_switched_off_layer_is_uncertain():
+    (finding,) = scan(layered())
+    assert (finding.verdict, finding.code) == (Verdict.UNCERTAIN, "hidden_layer")
+    assert finding.recovered_text == "Mary Jones Carl Young"
+    assert [round(c.bbox[0]) for c in finding.covered] == [50, 50]
+
+
+def test_text_on_a_layer_that_is_shown_is_clean():
+    assert answer(layered(on=True)) == []
+
+
+def test_looking_at_hidden_layers_does_not_switch_them_on():
+    doc = pymupdf.open("pdf", layered())
+    before = doc[0].get_pixmap().samples
+    extract_document(doc)
+    assert doc[0].get_pixmap().samples == before
+    assert "Mary" not in doc[0].get_text()
+
+
+# ------------------------------------------------------------------ spaced letters
+
+
+@pytest.mark.parametrize(
+    "text, spacing, expected",
+    [
+        ("Dear John Smith", 6, "Dear John Smith"),
+        ("SECRET", 8, "SECRET"),
+        ("Dear John Smith", 0, "Dear John Smith"),
+        ("Plan A B C", 0, "Plan A B C"),
+    ],
+)
+def test_letters_set_far_apart_are_still_words(text, spacing, expected):
+    drawing = "0 g 40 220 350 40 re f"
+    spaced = build(drawing, line=text)
+    doc = pymupdf.open("pdf", spaced)
+    xref = doc[0].get_contents()[0]
+    stream = doc.xref_stream(xref).replace(b" Tf ", b" Tf %d Tc " % spacing)
+    doc.update_stream(xref, stream)
+    assert answer(doc.tobytes()) == [("covered", expected)]
+
+
+def test_gaps_between_words_survive_without_a_space_in_the_file():
+    """Every letter is placed by hand, 6 pt apart, and the words 14 pt."""
+    x, parts = 50.0, []
+    for word in ("Dear", "John", "Smith"):
+        for letter in word:
+            parts.append(f"BT /helv 12 Tf {x} 240 Td ({letter}) Tj ET")
+            x += pymupdf.get_text_length(letter, fontsize=12) + 6
+        x += 8
+    data = build("0 g 40 220 350 40 re f", before=" ".join(parts), line=" ")
+    assert answer(data) == [("covered", "Dear John Smith")]
+
+
+# -------------------------------------------------------- the rounded end of a mark
+
+
+def test_a_comma_that_can_still_be_seen_is_not_part_of_the_name():
+    """The round end of a highlight reaches over the comma by a fraction."""
+
+    def add(reach):
+        def highlight(page):
+            annot = page.add_highlight_annot(
+                pymupdf.Rect(LEFT, 300 - HIGH, RIGHT + reach, 300 - LOW)
+            )
+            annot.set_colors(stroke=(0, 0, 0))
+            annot.update()
+
+        return highlight
+
+    assert answer(build(annotate=add(-3))) == [("covered", "John Smith")]
+    assert answer(build(annotate=add(0))) == [("covered", "John Smith")]
+    assert answer(build(annotate=add(3.4))) == [("covered", "John Smith,")]

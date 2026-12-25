@@ -84,6 +84,8 @@ def test_pages_never_scanned_keep_the_result_uncertain():
         (fx.clean(), {"max_bytes": 10}, "too_large"),
         (fx.corrupt_middle_page(), {"max_pages": 2}, "too_many_pages"),
     ],
+    # The bytes of a locked file differ every time, so they cannot name the test
+    ids=["empty", "not_pdf", "locked", "damaged", "too_large", "too_many_pages"],
 )
 def test_a_file_that_cannot_be_checked_says_why(data, limits, code):
     with pytest.raises(EngineError) as caught:
@@ -140,6 +142,7 @@ def test_a_mark_is_named_as_one_and_shows_where_it_is():
         (fx.slide_build(), "repeated"),
         (fx.photo_over_text(), "image_over"),
     ],
+    ids=["repeated", "image_over"],
 )
 def test_uncertain_spots_keep_their_text_and_can_be_fixed_by_choice(data, code):
     result = scan(data)

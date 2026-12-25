@@ -158,6 +158,43 @@ _Known = tuple[str, BBox, int, int, bool]
 """Text, inked box, reading order, line and whether a space comes before."""
 
 
+def _false_spaces(chars: list[dict], direction, size: float) -> set[int]:
+    """Places where MuPDF put a space between letters that are only set far apart.
+
+    It adds one for every wide gap, so S E C R E T comes back as six words. Where at
+    least three such gaps follow each other, the usual gap is letter spacing, and only
+    a clearly wider one is a space. Spaces that are really in the file always count.
+    """
+    side = 0 if abs(direction[0]) > 0.5 else 1
+    false: set[int] = set()
+    run: list[tuple[int, float]] = []
+
+    def settle() -> None:
+        if len(run) >= 3:
+            usual = sorted(gap for _, gap in run)[len(run) // 4]
+            if usual <= size:
+                limit = 1.6 * usual + 0.1 * size
+                false.update(index for index, gap in run if gap <= limit)
+        run.clear()
+
+    before = None
+    spaces: list[int] = []
+    for index, char in enumerate(chars):
+        if char["c"].isspace():
+            spaces.append(index)
+            continue
+        if before is not None:
+            if not spaces:
+                settle()
+            elif all(chars[i].get("synthetic") for i in spaces):
+                a, b = before["bbox"], char["bbox"]
+                gap = max(b[side] - a[side + 2], a[side] - b[side + 2])
+                run += [(i, gap) for i in spaces]
+        before, spaces = char, []
+    settle()
+    return false
+
+
 class _ReadingOrder:
     """MuPDF's reading order, looked up by where each letter was painted.
 
@@ -182,11 +219,11 @@ class _ReadingOrder:
         for block in page.get_text("rawdict", flags=self._FLAGS)["blocks"]:
             for line in block.get("lines", ()):
                 self.last_line += 1
-                self._read_line(
-                    [char for span in line["spans"] for char in span["chars"]]
-                )
+                chars = [char for span in line["spans"] for char in span["chars"]]
+                size = max((span["size"] for span in line["spans"]), default=0.0)
+                self._read_line(chars, _false_spaces(chars, line["dir"], size))
 
-    def _read_line(self, chars: list[dict]) -> None:
+    def _read_line(self, chars: list[dict], ignored: set[int]) -> None:
         space = False
         owner = rest = None
         keys = [self.key(char["origin"]) for char in chars]
@@ -194,7 +231,7 @@ class _ReadingOrder:
             self.last_order += 1
             raw, box = char["c"], char["bbox"]
             if raw.isspace():
-                space = True
+                space = space or index not in ignored
                 continue
             text = _decode(ord(raw)) if len(raw) == 1 else raw
             thin = box[0] == box[2] and box[1] != box[3]
@@ -707,6 +744,44 @@ def _images(page: pymupdf.Page, operations) -> list[ImageBox]:
     ]
 
 
+@contextmanager
+def all_layers(doc: pymupdf.Document) -> Iterator[bool]:
+    """Every layer switched on for as long as the block runs. Nothing is written to
+    the file. Yields False if there was nothing to switch on."""
+    pdf = pymupdf._as_pdf_document(doc)
+    count = _mupdf.pdf_count_layers(pdf)
+    off = [i for i in range(count) if not _mupdf.pdf_layer_is_enabled(pdf, i)]
+    for layer in off:
+        _mupdf.pdf_enable_layer(pdf, layer, 1)
+    try:
+        yield bool(off)
+    finally:
+        for layer in off:
+            _mupdf.pdf_enable_layer(pdf, layer, 0)
+
+
+def _hidden_layers(page: pymupdf.Page, shown: tuple[TextSpan, ...]):
+    """The text that only appears once every layer is switched on."""
+    with all_layers(page.parent) as changed:
+        if not changed:
+            return
+        everything = list(_text_spans(page))
+    known = Counter(_same_char(char) for span in shown for char in span.chars)
+    for span in everything:
+        hidden = []
+        for char in span.chars:
+            if known[_same_char(char)] > 0:
+                known[_same_char(char)] -= 1
+            else:
+                hidden.append(char)
+        if hidden:
+            yield replace(span, chars=tuple(hidden))
+
+
+def _same_char(char: Char) -> tuple:
+    return char.text, *_ReadingOrder.key(char.origin)
+
+
 def page_images(page: pymupdf.Page) -> list[ImageBox]:
     return _images(page, page.get_bboxlog())
 
@@ -763,6 +838,7 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
                 images=tuple(images),
                 redactions=tuple(_redactions(page)),
                 painted=tuple(painted),
+                hidden_layers=tuple(_hidden_layers(page, spans)),
                 pixels=PagePixels(page.parent, page_number, _diagnostics_lock),
             )
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring

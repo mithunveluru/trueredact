@@ -28,7 +28,14 @@ from .content import (
     without_descriptions,
 )
 from .detector import detect_page
-from .extractor import Glyph, extract_page, mark_areas, page_images, painted_glyphs
+from .extractor import (
+    Glyph,
+    all_layers,
+    extract_page,
+    mark_areas,
+    page_images,
+    painted_glyphs,
+)
 from .geometry import BBox, intersect
 from .models import Finding, ImageBox, PageContent, Verdict
 
@@ -162,6 +169,25 @@ class _Remover(_mupdf.PdfSanitizeFilterOptions2):
         }
 
 
+def _every_glyph(page: pymupdf.Page) -> list[Glyph]:
+    """Glyphs of all layers. MuPDF's filter meets them all, so the count has to."""
+    with all_layers(page.parent):
+        return painted_glyphs(page)
+
+
+def _places(shown: list[Glyph], every: list[Glyph]) -> list[int]:
+    """For each glyph on the page as shown, its number among those of all layers."""
+    if len(shown) == len(every):
+        return list(range(len(shown)))
+    places, at = [], 0
+    for glyph in shown:
+        while (every[at].text, every[at].origin) != (glyph.text, glyph.origin):
+            at += 1
+        places.append(at)
+        at += 1
+    return places
+
+
 def _filter_options(remover: _Remover):
     return pymupdf._make_PdfFilterOptions(
         recurse=1, instance_forms=1, sanitize=1, sopts=remover
@@ -213,13 +239,18 @@ def _clean_page(
     Returns the numbers of the glyphs, and the areas that may look different now.
     """
     page = doc[number]
-    glyphs = painted_glyphs(page)
+    glyphs = _every_glyph(page)
+    place = _places(painted_glyphs(page), glyphs)
     pictures = [i for i in page_images(page) if not i.gradient]
-    owner = {n: i for i, f in findings.items() for c in f.covered for n in c.glyphs}
+    owner: dict[int, str] = {}
     numbers: set[int] = set()
-    for finding in findings.values():
+    for name, finding in findings.items():
         for span in finding.covered:
-            numbers |= _widen(glyphs, set(span.glyphs))
+            # A finding on a hidden layer already counts the glyphs of all layers
+            layered = finding.code == "hidden_layer"
+            named = [n if layered else place[n] for n in span.glyphs]
+            owner |= dict.fromkeys(named, name)
+            numbers |= _widen(glyphs, set(named))
     _prepare(doc, page)
     page = doc.reload_page(page)
     described = _descriptions(doc, page)
@@ -496,6 +527,7 @@ def _finish_marks(
     open_boxes = {box for f in kept for box in f.covers}
     boxes: list[tuple[BBox, tuple]] = []
     done = []
+    changed: list[BBox] = []
     for annot in page.annots(types=[pymupdf.PDF_ANNOT_REDACT]):
         areas = mark_areas(annot)
         if not used.intersection(areas):
@@ -505,6 +537,8 @@ def _finish_marks(
             areas = [area for area in areas if area in used - open_boxes]
         else:
             done.append(annot.xref)
+            # Its own drawing goes too, and that can be larger than its lines
+            changed.append(tuple(annot.rect))
         boxes += [(area, color) for area in areas]
     for xref in done:
         page.delete_annot(page.load_annot(xref))
@@ -521,7 +555,7 @@ def _finish_marks(
         pymupdf.TOOLS._insert_contents(
             page, ("q " + " ".join(parts) + " Q").encode(), True
         )
-    return [area for area, _ in boxes]
+    return changed + [area for area, _ in boxes]
 
 
 # ------------------------------------------------------- the same words elsewhere
@@ -543,7 +577,28 @@ def readable_text(content: PageContent, findings: list[Finding]) -> str:
         ),
         key=lambda x: x.order,
     )
-    return "".join((" " if x.space_before else "") + x.text for x in letters)
+    parts, line = [], None
+    for letter in letters:
+        gap = "\n" if letter.line != line else " " if letter.space_before else ""
+        parts.append(gap + letter.text)
+        line = letter.line
+    return "".join(parts)
+
+
+def _painted_text(page: pymupdf.Page) -> str:
+    """All letters of a page or drawing in paint order, hidden ones included."""
+    parts = []
+    last = None
+    for glyph in _every_glyph(page):
+        if last is not None:
+            across, down = (
+                b - a for a, b in zip(last.origin, glyph.origin, strict=True)
+            )
+            if abs(down) > 0.5 * glyph.size or not 0 <= across <= 3 * glyph.size:
+                parts.append("\n")
+        parts.append(glyph.text)
+        last = glyph
+    return "".join(parts)
 
 
 def _squash(text: str) -> str:
@@ -591,12 +646,17 @@ def _secrets(findings, readable: list[str]) -> list[_Secret]:
     return [secret for secret in every if secret not in seen]
 
 
+def _contents(doc: pymupdf.Document) -> set[int]:
+    return {xref for page in doc for xref in page.get_contents()}
+
+
 def _hide_elsewhere(
-    doc: pymupdf.Document, secrets: list[_Secret], change: bool
+    doc: pymupdf.Document, secrets: list[_Secret], contents: set[int], change: bool
 ) -> bool:
     """Look for the words in every value and every readable stream: bookmarks, notes,
     properties, field values, descriptions. True if any was found. With `change` they
-    are replaced by blocks. Attached files are not opened."""
+    are replaced by blocks. Attached files are not opened. Page contents are left out:
+    MuPDF reads those, and what is still painted there is reported by the scan."""
     if not secrets:
         return False
     values: dict[int, bytes] = {}
@@ -614,7 +674,9 @@ def _hide_elsewhere(
             rewrite_strings(raw, collect)
             if len(texts) > count:
                 values[xref] = raw
-        if doc.xref_is_stream(xref) and _may_hold_words(described):
+        if xref in contents or not doc.xref_is_stream(xref):
+            continue
+        if _may_hold_words(described):
             stream = doc.xref_stream(xref) or b""
             for code in ("utf-8", "utf-16"):
                 try:
@@ -654,14 +716,10 @@ def _may_hold_words(described: str) -> bool:
     )
 
 
-def _unpainted_drawings(
-    data: bytes, secrets: list[_Secret], painted: list[str]
-) -> set[int]:
+def _unpainted_drawings(data: bytes, secrets: list[_Secret]) -> set[int]:
     """Drawings that hold the words although no page shows them. Each one is painted
     on a page of its own in a throwaway copy, so glyph codes are read by the font."""
-    known = set(_found_in(secrets, painted))
-    wanted = [secret for secret in secrets if secret not in known]
-    if not wanted:
+    if not secrets:
         return set()
     doc = pymupdf.open(stream=data, filetype="pdf")
     try:
@@ -670,9 +728,12 @@ def _unpainted_drawings(
             for x in range(1, doc.xref_length())
             if doc.xref_is_stream(x) and doc.xref_get_key(x, "Subtype")[1] == "/Form"
         ]
+        if not forms:
+            return set()
         if len(forms) > _MAX_DRAWINGS:
             raise _CannotFix(())
-        _show_all_layers(doc)
+        known = set(_found_in(secrets, [_painted_text(page) for page in doc]))
+        wanted = [secret for secret in secrets if secret not in known]
         found = set()
         contents = doc.get_new_xref()
         doc.update_object(contents, "<<>>")
@@ -682,8 +743,7 @@ def _unpainted_drawings(
         for xref in forms:
             doc.xref_set_key(page.xref, "Resources", f"<</XObject<</X {xref} 0 R>>>>")
             page = doc.reload_page(page)
-            text = "".join(glyph.text for glyph in painted_glyphs(page))
-            if _found_in(wanted, [text]):
+            if _found_in(wanted, [_painted_text(page)]):
                 found.add(xref)
         return found
     finally:
@@ -750,6 +810,7 @@ class _Job:
     data: bytes
     wanted: dict[str, Finding]
     readable: list[str]
+    damaged: set[int]
 
 
 def _write(job: _Job, todo: dict[str, Finding], manual: dict[str, Finding]):
@@ -762,6 +823,7 @@ def _write(job: _Job, todo: dict[str, Finding], manual: dict[str, Finding]):
     changed: dict[int, tuple[set[int], list[BBox]]] = {}
     doc = pymupdf.open(stream=job.data, filetype="pdf")
     try:
+        contents = _contents(doc)
         for number, findings in pages.items():
             kept = [f for f in manual.values() if f.page_number == number + 1]
             try:
@@ -772,7 +834,9 @@ def _write(job: _Job, todo: dict[str, Finding], manual: dict[str, Finding]):
                 failed |= set(findings)
         if failed:
             raise _CannotFix(failed)
-        _hide_elsewhere(doc, _secrets(todo.values(), job.readable), change=True)
+        contents |= _contents(doc)
+        secrets = _secrets(todo.values(), job.readable)
+        _hide_elsewhere(doc, secrets, contents, change=True)
         return doc.tobytes(**_SAVE), changed
     finally:
         doc.close()
@@ -794,25 +858,27 @@ def _attempt(
     """Remove everything in `todo`, or raise _CannotFix with what to leave out."""
     new, changed = _write(job, todo, manual)
     secrets = _secrets(todo.values(), job.readable)
+    drawings = _unpainted_drawings(new, secrets)
+    if drawings:
+        new = _empty_drawings(new, drawings)
+    # From here on the new file is only looked at, never changed
     copy = FixedCopy(
         new, list(todo), [n for n in job.wanted if n in manual], True, True, True
     )
     failed: set[str] = set()
-    painted: list[str] = []
     before = pymupdf.open(stream=job.data, filetype="pdf")
     after = pymupdf.open(stream=new, filetype="pdf")
     try:
         marks_left = False
         for number in range(before.page_count):
             gone, areas = changed.get(number, (set(), []))
-            old, now = painted_glyphs(before[number]), painted_glyphs(after[number])
-            painted.append("".join(glyph.text for glyph in now))
+            old, now = _every_glyph(before[number]), _every_glyph(after[number])
             allowed = areas + [old[n].box for n in gone]
             for finding in todo.values():
                 if finding.page_number == number + 1:
                     allowed += [span.bbox for span in finding.covered]
             if not _same_letters(old, gone, now) or (
-                number in changed
+                (number in changed or drawings)
                 and not _same_picture(before[number], after[number], allowed)
             ):
                 here = {n for n, f in todo.items() if f.page_number == number + 1}
@@ -825,6 +891,9 @@ def _attempt(
                 for span in f.covered
             }
             content = extract_page(after[number], number + 1)
+            if content.error and number + 1 not in job.damaged:
+                failed |= set(todo)
+                continue
             marks_left = marks_left or bool(content.redactions)
             for finding in detect_page(content):
                 if finding.verdict is Verdict.FAKE_REDACTION:
@@ -837,16 +906,14 @@ def _attempt(
             copy.notes.append("marks_left")
         if _is_signed(after):
             copy.notes.append("signature")
-        copy.text_gone = not _hide_elsewhere(after, secrets, change=False)
+        copy.text_gone = not _hide_elsewhere(
+            after, secrets, _contents(after), change=False
+        )
     finally:
         before.close()
         after.close()
-    drawings = _unpainted_drawings(new, secrets, painted)
-    if drawings:
-        copy.data = _empty_drawings(new, drawings)
-        copy.text_gone = copy.text_gone and not _unpainted_drawings(
-            copy.data, secrets, painted
-        )
+    if drawings and _unpainted_drawings(new, secrets):
+        copy.text_gone = False
     return copy
 
 
@@ -859,13 +926,6 @@ def _is_signed(doc: pymupdf.Document) -> bool:
     )
 
 
-def _show_all_layers(doc: pymupdf.Document) -> None:
-    """Only while this document is open. Nothing is written to the file."""
-    pdf = pymupdf._as_pdf_document(doc)
-    for layer in range(_mupdf.pdf_count_layers(pdf)):
-        _mupdf.pdf_enable_layer(pdf, layer, 1)
-
-
 def make_fixed_copy(
     data: bytes, wanted: dict[str, Finding], readable: list[str], damaged: set[int]
 ) -> FixedCopy:
@@ -874,7 +934,7 @@ def make_fixed_copy(
     `readable` is what can be seen on each page. Pages in `damaged` could not be read
     to the end, so writing them again would lose what comes after the damage.
     """
-    job = _Job(data, wanted, readable)
+    job = _Job(data, wanted, readable, damaged)
     manual = {
         name: f
         for name, f in wanted.items()

@@ -157,7 +157,7 @@ def check(data, include=()):
     assert search(answer["data"], *secret, codes=codes_of(data, secret)) == []
     old, new = letters(data), letters(answer["data"])
     assert [x for x in new if x not in old] == [], "nothing may move or appear"
-    assert len(old) > len(new)
+    assert len(old) > len(new) or {f["code"] for f in gone} == {"hidden_layer"}
     allowed = boxes_of(before) + [
         box for f in gone if f["code"] == "redact_mark" for box in f["cover"]
     ]
@@ -737,3 +737,157 @@ def test_the_cost_grows_with_the_page_and_not_faster():
 
     small = min(cost(250) for _ in range(2))
     assert cost(500) < 3 * small + 0.5
+
+
+def test_the_same_name_in_a_spot_nobody_ticked_is_left_alone():
+    """Half covered on page 2, so it stays there and is still reported."""
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    half = f"0 g {covers.LEFT} 240 {covers.WIDE} 4 re f"
+    doc.insert_pdf(pymupdf.open("pdf", covers.build(half)))
+    before, answer = fix(doc.tobytes())
+    assert [f["code"] for f in before["findings"]] == ["covered", "partly_covered"]
+    assert (answer["ok"], answer["removed"]) == (True, ["p1-1"])
+    assert text(answer["data"], 1) == covers.LINE
+    assert [f["code"] for f in scan(answer["data"])["findings"]] == ["partly_covered"]
+
+
+def test_text_on_a_hidden_layer_goes_when_asked_and_only_then():
+    data = covers.layered()
+    _, answer = fix(data)
+    assert answer["data"] is None
+    fixed = check(data, include=["p1-1"])
+    assert scan(fixed)["verdict"] == "clean"
+    assert text(fixed) == "Dear reader"
+    assert difference(data, fixed) == 0
+
+
+def test_a_hidden_layer_does_not_get_in_the_way_of_a_leak():
+    """The layer has other words at the very place where the name is covered."""
+    doc = pymupdf.open("pdf", covers.layered())
+    doc[0].insert_text((50, 90), "John Smith", fontsize=12)
+    doc[0].draw_rect(pymupdf.Rect(45, 78, 200, 95), color=None, fill=(0, 0, 0))
+    before, answer = fix(doc.tobytes())
+    assert [f["code"] for f in before["findings"]] == ["covered", "hidden_layer"]
+    assert (answer["ok"], answer["removed"]) == (True, ["p1-1"])
+    assert [f["text"] for f in scan(answer["data"])["findings"]] == [
+        "Mary Jones Carl Young"
+    ]
+
+
+# --------------------------------------------------------------- more odd cases
+
+
+def test_a_link_under_the_box_does_not_give_the_address_away():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    place = pymupdf.Rect(covers.LEFT, 50, covers.RIGHT, 64)
+    for area, address in (
+        (place, "mailto:j.smith@example.com"),
+        (place + (0, 100, 0, 100), "https://example.com/help"),
+    ):
+        doc[0].insert_link({"kind": pymupdf.LINK_URI, "from": area, "uri": address})
+    fixed = check(doc.tobytes())
+    left = [link["uri"] for link in pymupdf.open("pdf", fixed)[0].get_links()]
+    assert left == ["https://example.com/help"]
+    assert search(fixed, "j.smith") == []
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_marks_on_turned_and_cropped_pages(rotation):
+    doc = pymupdf.open("pdf", covers.build())
+    page = doc[0]
+    page.set_cropbox(pymupdf.Rect(20, 20, 380, 280))
+    page.add_redact_annot(
+        pymupdf.Rect(covers.LEFT - 20, 28, covers.RIGHT - 20, 44), fill=(0, 0, 0)
+    )
+    page.set_rotation(rotation)
+    data = doc.tobytes()
+    fixed = check(data)
+    assert text(fixed) == "Dear , hello office"
+    cover = scan(data)["findings"][0]["cover"][0]
+    picture = pymupdf.open("pdf", fixed)[0].get_pixmap(dpi=144, alpha=False)
+    x = (cover[0] + cover[2]) / 2 * picture.width
+    y = (cover[1] + cover[3]) / 2 * picture.height
+    assert picture.pixel(int(x), int(y)) == (0, 0, 0)
+
+
+def test_one_mark_over_three_lines():
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    names = ["Mary Jones", "Carl Young", "Nina Drake"]
+    page.insert_text((50, 60), [f"Line {n} here" for n in names], fontsize=12)
+    quads = [page.search_for(name, quads=True)[0] for name in names]
+    annot = page.add_redact_annot(quads[0], fill=(0, 0, 0))
+    height = page.rect.height
+    points = [
+        value
+        for q in quads
+        for p in (q.ul, q.ur, q.ll, q.lr)
+        for value in (p.x, height - p.y)
+    ]
+    numbers = " ".join(f"{value:.2f}" for value in points)
+    doc.xref_set_key(annot.xref, "QuadPoints", f"[{numbers}]")
+    box = pymupdf.Rect(quads[0].rect | quads[2].rect)
+    place = f"[{box.x0} {height - box.y1} {box.x1} {height - box.y0}]"
+    doc.xref_set_key(annot.xref, "Rect", place)
+    fixed = check(doc.tobytes())
+    assert text(fixed) == "Line here Line here Line here"
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_a_form_field_on_a_turned_page(rotation):
+    def add(page):
+        field = pymupdf.Widget()
+        field.field_name, field.field_value = "name", "Mary Jones"
+        field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        field.rect = pymupdf.Rect(50, 100, 200, 120)
+        page.add_widget(field)
+        annot = page.add_rect_annot(pymupdf.Rect(45, 95, 205, 125))
+        annot.set_colors(stroke=(0, 0, 0), fill=(0, 0, 0))
+        annot.update()
+        page.set_rotation(rotation)
+
+    check(covers.build(annotate=add))
+
+
+def test_a_page_written_in_several_parts():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    page = doc[0]
+    second = doc.get_new_xref()
+    doc.update_object(second, "<<>>")
+    doc.update_stream(second, b"BT /helv 12 Tf 14 TL 50 200 Td (One) Tj")
+    third = doc.get_new_xref()
+    doc.update_object(third, "<<>>")
+    doc.update_stream(third, b"(Two) ' (Three) ' ET")
+    first = page.get_contents()[0]
+    doc.xref_set_key(page.xref, "Contents", f"[{first} 0 R {second} 0 R {third} 0 R]")
+    assert text(check(doc.tobytes())).endswith("One Two Three")
+
+
+def test_the_data_behind_a_form_and_scripts_do_not_keep_the_name():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    data, script = doc.get_new_xref(), doc.get_new_xref()
+    doc.update_object(data, "<<>>")
+    doc.update_stream(data, b"<xfa:data><name>John Smith</name></xfa:data>")
+    doc.update_object(script, "<</S/JavaScript/JS(var who = 'John Smith')>>")
+    root = doc.pdf_catalog()
+    doc.xref_set_key(root, "AcroForm", f"<</Fields[]/XFA {data} 0 R>>")
+    doc.xref_set_key(root, "OpenAction", f"{script} 0 R")
+    check(doc.tobytes())
+
+
+def test_a_page_full_of_drawings_that_share_one_form():
+    """The same stamp is painted four times and covered once."""
+    source = pymupdf.open("pdf", raw("BT /helv 12 Tf 5 285 Td (Mary Jones) Tj ET"))
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    for row in range(4):
+        area = pymupdf.Rect(50, 50 + row * 40, 250, 200 + row * 40)
+        page.show_pdf_page(area, source, 0)
+    seen = page.search_for("Mary Jones")
+    page.draw_rect(seen[1] + (-2, -2, 2, 2), color=None, fill=(0, 0, 0))
+    before, answer = fix(doc.tobytes())
+    assert [f["code"] for f in before["findings"]] == ["repeated"]
+    _, answer = fix(doc.tobytes(), ["p1-1"])
+    assert answer["ok"]
+    assert text(answer["data"]).count("Mary Jones") == 3
+    assert difference(doc.tobytes(), answer["data"]) == 0

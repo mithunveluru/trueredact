@@ -63,19 +63,21 @@ _STEPS_ALONG, _STEPS_UP = 5, 8
 _MIN_REPEAT = 3
 """Letters a hidden text needs before finding it elsewhere means anything."""
 
-_HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND = (
+_HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND, _LAYER = (
     "hidden",
     "partly",
     "order",
     "picture",
     "flat_picture",
     "blend",
+    "layer",
 )
 _CODES = {
     _PARTLY: "partly_covered",
     _ORDER: "order_unknown",
     _PICTURE: "image_over",
     _BLEND: "blend_unknown",
+    _LAYER: "hidden_layer",
 }
 
 
@@ -717,6 +719,12 @@ def _family(letter: _Letter) -> str:
     return _PICTURE if letter.state == _FLAT_PICTURE else letter.state
 
 
+def _belongs(edge: _Letter) -> bool:
+    """A comma or full stop that can still be seen, under the round end of a marker
+    for example, is not part of the hidden word."""
+    return edge.share >= 0.5 and unicodedata.category(edge.char.text[0])[0] in "LNMS"
+
+
 def _trim(run: list[_Letter]) -> list[_Piece]:
     if not run:
         return []
@@ -730,13 +738,11 @@ def _trim(run: list[_Letter]) -> list[_Piece]:
         # A half covered letter at the edge belongs to the hidden word if most of
         # it is gone. Otherwise it is a readable neighbour the box slipped onto
         first, last = whole[0], whole[-1]
-        while (
-            first and run[first - 1].share >= 0.5 and not run[first].char.space_before
-        ):
+        while first and _belongs(run[first - 1]) and not run[first].char.space_before:
             first -= 1
         while (
             last + 1 < len(run)
-            and run[last + 1].share >= 0.5
+            and _belongs(run[last + 1])
             and not run[last + 1].char.space_before
         ):
             last += 1
@@ -1152,6 +1158,11 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         )
     elif first.kind == _BLEND:
         reason = f"{what} lie under a shape whose blending could not be worked out"
+    elif first.kind == _LAYER:
+        reason = (
+            f"{what} are on a layer that is switched off: viewers do not show them, "
+            f"but anyone can switch it on or copy the text"
+        )
     else:
         reason = (
             f"{what} lie under a raster image; neither its paint order nor the rendered "
@@ -1176,6 +1187,25 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         code=code,
         covers=tuple(covers),
     )
+
+
+def _hidden_layers(content: PageContent) -> list[Finding]:
+    """Text no viewer shows, because its layer is switched off. That can be on purpose
+    and harmless, and anybody can switch it on, so nobody can say what it means."""
+    pieces = []
+    lines: dict[int, list[_Letter]] = defaultdict(list)
+    for span in content.hidden_layers:
+        for char in span.chars:
+            letter = _letter(char, span)
+            if letter is not None:
+                letter.share = 1.0
+                lines[char.line].append(letter)
+    for line in lines.values():
+        line.sort(key=lambda x: x.char.order)
+        piece = _Piece(line, _LAYER, _read(line))
+        if _says_something(piece):
+            pieces.append(piece)
+    return [_finding(pieces, _Page(content))] if pieces else []
 
 
 def _under_picture(piece: _Piece, page: _Page) -> bool:
@@ -1235,6 +1265,7 @@ def _page_note(page: PageContent, code: str, reason: str) -> Finding:
 def detect_page(page: PageContent) -> list[Finding]:
     """Classify one page. Always returns at least one finding, leaks first."""
     findings = _covered_text(page) if page.spans else []
+    findings += _hidden_layers(page)
     findings.sort(key=lambda f: f.verdict is not Verdict.FAKE_REDACTION)
     if page.error:
         # Reported alongside real findings, never instead of them

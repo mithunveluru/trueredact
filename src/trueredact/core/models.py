@@ -135,6 +135,8 @@ class PageContent:
     annotation paints nothing at all. Its mere presence is the evidence."""
     painted: tuple[BBox, ...] = ()
     """The box of every paint operation, indexed by paint order."""
+    hidden_layers: tuple[TextSpan, ...] = ()
+    """Text on layers that are switched off, which the page as shown does not have."""
     pixels: Pixels | None = field(default=None, compare=False, repr=False)
     error: str | None = None
     """Set when extraction failed. Keeps "we could not read this page" distinct
@@ -183,7 +185,7 @@ class Finding:
     code: str = ""
     """The kind of finding, for interfaces that bring their own words: covered,
     redact_mark, partly_covered, repeated, image_over, order_unknown,
-    blend_unknown, no_text, unreadable or limit. Empty for a clean page."""
+    blend_unknown, hidden_layer, no_text, unreadable or limit. Empty for a clean page."""
     covers: tuple[BBox, ...] = ()
     """Every box that takes part in hiding the text, marks included."""
 
