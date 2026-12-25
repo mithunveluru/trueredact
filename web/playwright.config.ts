@@ -8,7 +8,7 @@ const phone = { viewport: { width: 360, height: 740 }, hasTouch: true }
 const desktop = { viewport: { width: 1280, height: 860 } }
 // Things that are the same at each size run once per browser.
 const ONCE = /(parity|loopback)\.spec/
-const CHROMIUM_ONLY = /(measure|look)\.spec/
+const CHROMIUM_ONLY = /measure\.spec/
 
 export default defineConfig({
   testDir: 'tests',

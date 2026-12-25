@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import {
   breakEngine,
   checked,
@@ -29,13 +29,15 @@ async function inEveryLook(page: Page, state: string) {
 
 test.describe('with one loaded engine', () => {
   test.describe.configure({ mode: 'serial' })
+  let context: BrowserContext
   let page: Page
   test.beforeAll(async ({ browser }, info) => {
-    page = await browser.newPage(info.project.use)
+    context = await browser.newContext(info.project.use)
+    page = await context.newPage()
     await page.goto('./')
     await ready(page)
   })
-  test.afterAll(() => page.close())
+  test.afterAll(() => context.close())
 
   test('start', async () => {
     await inEveryLook(page, 'start')
@@ -79,7 +81,7 @@ test.describe('with one loaded engine', () => {
   })
 
   test('uncertain, and only a ticked place gets into the fixed copy', async () => {
-    await choose(page, pdf('image_cover'))
+    await choose(page, pdf('photo_over_text'))
     await expect(heading(page)).toHaveText('We could not check everything')
     await inEveryLook(page, 'uncertain')
     const fix = page.getByRole('button', { name: 'Download fixed copy' })
@@ -168,6 +170,10 @@ test('the engine cannot be downloaded, then it can', async ({ page }) => {
 test('offline on the first visit', async ({ page, context }) => {
   await page.route('**/engine/**', (route) => route.abort())
   await page.goto('./')
+  // Without the service worker, only a language that was used before is there offline.
+  await page.getByRole('combobox').selectOption('ar')
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  await page.getByRole('combobox').selectOption('en')
   await context.setOffline(true)
   await choose(page, pdf('fake_redacted'))
   await expect(heading(page)).toHaveText('You are offline')

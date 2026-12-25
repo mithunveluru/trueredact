@@ -15,10 +15,20 @@ export const view = (page: Page, name: string) => page.locator(`main[data-view="
 export const heading = (page: Page) => page.locator('main h1')
 export const primary = (page: Page) => page.locator('main .button.primary')
 
+/** Puts warnings of the page into the test report, so a failed load says why. */
+export function echoWarnings(page: Page) {
+  page.on('console', (message) => {
+    if (message.type() === 'warning') console.log(message.text())
+  })
+}
+
 export const ready = (page: Page) =>
   expect(page.locator('.engine-line')).toHaveAttribute('data-state', 'ready')
 
 export async function choose(page: Page, path: string) {
+  // An answer has no file input of its own. Its button leads back to the start.
+  const another = page.locator('[data-verdict] .actions .button').last()
+  if (await another.isVisible()) await another.click()
   await page.locator('input[type=file]').setInputFiles(path)
 }
 

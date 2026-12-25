@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
-import { breakEngine, choose, drop, heading, pdf, view, ready } from './helpers'
+import { breakEngine, choose, drop, echoWarnings, heading, pdf, view, ready } from './helpers'
+
+test.beforeEach(({ page }) => echoWarnings(page))
 
 const STUCK = `
 import time as _time
