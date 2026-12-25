@@ -61,7 +61,7 @@ class Session:
             self._saw_pictures = self._saw_pictures or bool(content.images)
             found = [f for f in detect_page(content) if f.verdict is not Verdict.CLEAN]
             findings = [_finding_to_dict(f, loaded) for f in found]
-            if any(span.chars for span in content.spans):
+            if not content.skimmed:
                 self._readable[page] = readable_text(content.spans, found)
         except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
             found = []

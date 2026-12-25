@@ -5,13 +5,13 @@ blending, and text in the same colour as what lies behind it.
 """
 
 from functools import lru_cache
-from itertools import pairwise
 from math import dist
+from operator import sub
 from threading import Lock
 
 import pymupdf
 
-from .geometry import BBox
+from .geometry import BBox, intersect, union
 
 _SCALE = 2.0
 _MAX_PIXELS = 6_000_000
@@ -71,14 +71,19 @@ class PagePixels:
         """Forget the pictures. A long document would otherwise keep one per page."""
         self._with = self._without = self._coloured = None
 
-    def _draw(self, page: pymupdf.Page, colorspace=pymupdf.csGRAY) -> tuple:
+    def _draw(
+        self, page: pymupdf.Page, colorspace=pymupdf.csGRAY, area: BBox | None = None
+    ) -> tuple:
         rect = page.cropbox
         size = max(rect.width * rect.height, 1.0)
         scale = min(_SCALE, (_MAX_PIXELS / size) ** 0.5)
         with self._lock:
             # Characters are measured before rotation, so the picture is too
             matrix = page.derotation_matrix * pymupdf.Matrix(scale, scale)
-            pixmap = page.get_pixmap(matrix=matrix, colorspace=colorspace, alpha=False)
+            clip = pymupdf.Rect(area) * page.rotation_matrix if area else None
+            pixmap = page.get_pixmap(
+                matrix=matrix, colorspace=colorspace, alpha=False, clip=clip
+            )
         return (
             pixmap.samples,
             pixmap.width,
@@ -104,14 +109,15 @@ class PagePixels:
                 copy = pymupdf.open()
                 copy.insert_pdf(self._doc, from_page=self._index, to_page=self._index)
                 page = copy[0]
-                for info in page.get_image_info(xrefs=True):
-                    if not info["xref"]:
-                        raise ValueError(
-                            "a picture inside the page stream cannot be taken out"
-                        )
-                for xref in {info["xref"] for info in page.get_image_info(xrefs=True)}:
-                    page.delete_image(xref)
-                self._without = self._draw(copy.reload_page(page))
+                for xref in {image[0] for image in page.get_images(full=True)}:
+                    page.delete_image(xref)  # leaves a clear picture of one pixel
+                page = copy.reload_page(page)
+                left = page.get_image_info()
+                if any(max(image["width"], image["height"]) > 1 for image in left):
+                    raise ValueError(
+                        "a picture inside the page stream cannot be taken out"
+                    )
+                self._without = self._draw(page)
                 copy.close()
             except Exception:  # noqa: BLE001 - no picture means no opinion
                 self._without = ()
@@ -148,20 +154,44 @@ class PagePixels:
 
         Flat means no edges. A smooth gradient is flat too: it shows no letter.
         """
-        rows = self._rows(self._page_with(), box)
+        return self._judge(self._rows(self._page_with(), box))
+
+    def on_page(self, box: BBox) -> bool:
+        """Does any of this box lie on the page as shown?"""
+        size = self._doc.load_page(self._index).cropbox
+        return intersect(box, (0.0, 0.0, size.width, size.height)) is not None
+
+    def all_show(self, boxes: list[BBox]) -> bool:
+        """Is there something to see in every one of these boxes? Draws only the part of
+        the page around them, so it is cheap for a heading."""
+        try:
+            page = self._doc.load_page(self._index)
+            x0, y0, x1, y1 = union(boxes)
+            part = self._draw(page, area=(x0 - 2, y0 - 2, x1 + 2, y1 + 2))
+        except Exception:  # noqa: BLE001 - no picture means no opinion
+            return False
+        looks = (self._judge(self._rows(part, box)) for box in boxes)
+        return all(look is not None and not look[0] for look in looks)
+
+    @staticmethod
+    def _judge(rows: list[bytes] | None) -> tuple[bool, int, int] | None:
         if rows is None:
             return None
         low, high = min(map(min, rows)), max(map(max, rows))
         if high - low <= _EDGE:
             return True, low, high
-        edges = sum(abs(a - b) > _EDGE for row in rows for a, b in pairwise(row)) + sum(
-            abs(a - b) > _EDGE
-            for upper, lower in pairwise(rows)
-            for a, b in zip(upper, lower, strict=True)
-        )
         longest = max(len(rows), len(rows[0]))
         allowed = min(_EDGE_SHARE * 2 * len(rows) * len(rows[0]), longest)
-        return edges <= allowed, low, high
+        edges = 0
+        for index, row in enumerate(rows):
+            steps = [*map(sub, row, row[1:])]
+            if index:
+                steps += map(sub, row, rows[index - 1])
+            if max(steps) > _EDGE or min(steps) < -_EDGE:
+                edges += sum(step > _EDGE or step < -_EDGE for step in steps)
+                if edges > allowed:
+                    return False, low, high  # most spots show a letter
+        return True, low, high
 
     def stands_out(self, box: BBox, color: tuple[float, float, float]) -> bool | None:
         """Is something of this colour on view here, on a clearly other colour? For

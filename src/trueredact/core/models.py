@@ -29,6 +29,10 @@ class Pixels(Protocol):
 
     def look(self, box: BBox) -> tuple[bool, int, int] | None: ...
 
+    def on_page(self, box: BBox) -> bool: ...
+
+    def all_show(self, boxes: list[BBox]) -> bool: ...
+
     def shows_through(self, box: BBox) -> bool | None: ...
 
     def stands_out(self, box: BBox, color: "Color") -> bool | None: ...
@@ -73,8 +77,8 @@ class TextSpan:
     """
     opacity: float
     chars: tuple[Char, ...] = ()
-    """Empty where nothing on the page could hide this text, because reading single
-    letters is slow. If they are asked for anyway, the detector spreads `text` evenly."""
+    """Empty on a skimmed page. In objects built by hand without letters the detector
+    spreads `text` evenly."""
     size: float = 0.0
     direction: Point = (1.0, 0.0)
     color: Color | None = None
@@ -140,6 +144,9 @@ class PageContent:
     """The box of every paint operation, indexed by paint order."""
     hidden_layers: tuple[TextSpan, ...] = ()
     """Text on layers that are switched off, which the page as shown does not have."""
+    skimmed: bool = False
+    """Set where nothing on the page could hide any text. Reading single letters is slow,
+    so the spans then hold whole runs, and rough letters only for light text."""
     pixels: Pixels | None = field(default=None, compare=False, repr=False)
     error: str | None = None
     """Set when extraction failed. Keeps "we could not read this page" distinct

@@ -161,3 +161,35 @@ def test_extract_document_numbers_pages_from_one():
 
     pages = extract_document(pymupdf.open("pdf", data))
     assert [p.page_number for p in pages] == [1, 2, 3]
+
+
+def _heading(back, ink=(1, 1, 1), at=72, rotation=0, crop=None) -> bytes:
+    """One heading on a bar, and a line of plain text below it."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    if back:
+        page.draw_rect((60, 80, 400, 110), color=None, fill=back)
+    page.insert_text((at, 100), "Yearly report", fontsize=14, color=ink)
+    page.insert_text((72, 200), "Plain words", fontsize=11)
+    if crop:
+        page.set_cropbox(pymupdf.Rect(crop))
+    page.set_rotation(rotation)
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize("crop", [None, (40, 60, 420, 300)])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_a_page_where_all_text_shows_is_only_skimmed(rotation, crop):
+    place = {"rotation": rotation, "crop": crop}
+    assert content(_heading((0.1, 0.2, 0.5), **place)).skimmed
+    assert not content(_heading(None, **place)).skimmed
+    assert not content(_heading((1, 1, 1), **place)).skimmed
+
+
+def test_light_text_partly_off_its_bar_is_read_closely():
+    """The bar ends at 400, so the last letters are white on white."""
+    assert not content(_heading((0.1, 0.2, 0.5), at=350)).skimmed
+
+
+def test_light_text_beside_the_page_needs_no_picture():
+    assert content(_heading((0.1, 0.2, 0.5), at=-300)).skimmed

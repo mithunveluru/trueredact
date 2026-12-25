@@ -15,6 +15,7 @@ from trueredact.core.detector import (
     coverage,
     detect_page,
     hides,
+    may_hide,
 )
 from trueredact.core.models import (
     ImageBox,
@@ -455,3 +456,38 @@ def test_overlapping_images_report_one_uncertainty_per_span():
     )
     findings = detect_page(page)
     assert [f.verdict for f in findings] == [Verdict.UNCERTAIN]
+
+
+# ------------------------------------------------------ which pages need a close look
+
+
+@pytest.mark.parametrize(
+    "text, near, expected",
+    [
+        ({}, shape(), True),
+        ({}, shape(bbox=(0.0, 14.5, 200.0, 15.1)), False),  # an underline
+        ({}, shape(bbox=(0.0, 5.0, 200.0, 11.0)), True),  # the upper half
+        ({}, shape(bbox=(60.0, 0.0, 90.0, 20.0)), False),  # starts where it ends
+        ({}, shape(bbox=(55.0, 0.0, 90.0, 20.0)), True),  # over the last letter
+        ({}, shape(order=-1), False),  # painted before
+        ({"size": 200.0}, shape(), True),  # a font that lies about its size
+        ({"size": 10.0, "direction": (0.7, 0.7)}, shape((0, 16, 9, 20)), True),
+        ({"color": (0.0, 0.0, 0.0)}, shape(order=-1), True),  # black on black
+        ({"color": (0.5, 0.0, 0.0)}, shape(order=-1), False),
+        ({"color": (1.0, 1.0, 1.0)}, shape(order=-1), True),  # needs a picture
+        ({"render_mode": 3}, shape((300, 300, 310, 310)), True),
+        ({"opacity": 0.0}, shape((300, 300, 310, 310)), True),
+    ],
+)
+def test_only_pages_where_text_could_be_hidden_are_read_closely(text, near, expected):
+    words = replace(span(), **({"size": 10.0} | text))
+    assert may_hide(page([words], [near])) is expected
+
+
+def test_many_thin_lines_together_are_looked_at():
+    lines = [shape(bbox=(0.0, y / 2, 200.0, y / 2 + 0.5)) for y in range(40)]
+    assert may_hide(page([replace(span(), size=10.0)], lines))
+    side_by_side = [
+        shape(bbox=(x * 9.0, 14.4, x * 9.0 + 8, 15.0), order=x) for x in range(1, 20)
+    ]
+    assert not may_hide(page([replace(span(), size=10.0)], side_by_side))

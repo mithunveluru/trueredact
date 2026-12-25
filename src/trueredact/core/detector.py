@@ -318,11 +318,22 @@ class _Page:
         for index, shape in enumerate(backs):
             below.add(index, shape.bbox)
         steps = 0
+        light: list[BBox] = []
+        pixels = self.page.pixels
         for span in self.page.spans:
-            if _invisible(span) or (span.color is not None and _is_light(span.color)):
+            if _invisible(span):
                 return True
+            looked_at = span.color is None
+            if span.color is not None and is_light(span.color):
+                if not span.chars or pixels is None:
+                    return True
+                if pixels.on_page(span.bbox):  # book covers have a flap beside the page
+                    light += [char.bbox for char in span.chars]
+                    looked_at = True
             box, side = _surroundings(span)
-            touching: dict[int, float] = {}
+            # Some fonts state a size far larger than their letters
+            slight = _RULE * min(span.size, span.bbox[side + 2] - span.bbox[side])
+            heights: list[tuple[float, float]] = []
             for cell in above.lists(box):
                 for index in reversed(cell):
                     if over[index].order < span.paint_order:
@@ -332,21 +343,27 @@ class _Page:
                         return True
                     shared = intersect(box, over[index].box)
                     if shared:
-                        touching[index] = shared[side + 2] - shared[side]
-            if sum(touching.values()) > _RULE * span.size:
+                        heights.append((shared[side], shared[side + 2]))
+            if _joint_length(heights) > slight:
                 return True
-            if span.color is None:
+            if looked_at:
                 continue
             for cell in below.lists(box):
                 for index in cell:
                     steps += 1
-                    if steps > _GLANCES or (
-                        backs[index].paint_order < span.paint_order
-                        and _alike(span.color, backs[index].fill_color)
-                        and intersect(box, backs[index].bbox)
+                    if steps > _GLANCES:
+                        return True
+                    shape = backs[index]
+                    if shape.paint_order > span.paint_order:
+                        continue
+                    shared = intersect(box, shape.bbox)
+                    if (
+                        shared
+                        and shared[side + 2] - shared[side] > slight
+                        and _alike(span.color, shape.fill_color)
                     ):
                         return True
-        return False
+        return pixels is not None and bool(light) and not pixels.all_show(light)
 
     def spend(self, amount: int = 1) -> None:
         self.work += amount
@@ -778,7 +795,7 @@ class _Page:
                     ):
                         behind = shape
             same = behind is not None and _alike(span.color, behind.fill_color)
-            if not same and not _is_light(span.color):
+            if not same and not is_light(span.color):
                 continue
             patch = _patch(letter)
             if same and behind is not None:
@@ -838,13 +855,28 @@ def _surroundings(span: TextSpan) -> tuple[BBox, int]:
     side = 1 if abs(span.direction[0]) >= abs(span.direction[1]) else 0
     straight = min(abs(span.direction[0]), abs(span.direction[1])) < 0.02
     height = span.bbox[side + 2] - span.bbox[side]
-    # The font states this box. Some fonts state nonsense, and tilted ink leaves it
-    pad = 0.1 * span.size if straight and height >= 0.8 * span.size else span.size
-    pad = max(pad, 0.5)
-    return (x0 - pad, y0 - pad, x1 + pad, y1 + pad), side
+    if not straight or height < 0.8 * span.size:
+        # Tilted ink leaves this box, and some fonts state nonsense about their height
+        pad = max(span.size, 0.5)
+        return (x0 - pad, y0 - pad, x1 + pad, y1 + pad), side
+    # In writing direction it is exact. A box that ends where a word starts misses it
+    pad, less = max(0.1 * span.size, 0.5), min(0.05 * span.size, (x1 - x0) / 4)
+    if side:
+        return (x0 + less, y0 - pad, x1 - less, y1 + pad), side
+    less = min(0.05 * span.size, (y1 - y0) / 4)
+    return (x0 - pad, y0 + less, x1 + pad, y1 - less), side
 
 
-def _is_light(color: Color) -> bool:
+def _joint_length(parts: list[tuple[float, float]]) -> float:
+    """How much of a line these stretches take up together."""
+    total, end = 0.0, -inf
+    for start, stop in sorted(parts):
+        total += max(0.0, stop - max(start, end))
+        end = max(end, stop)
+    return total
+
+
+def is_light(color: Color) -> bool:
     """Could text of this colour vanish on plain paper?"""
     return min(color) >= 0.92
 
@@ -1438,7 +1470,7 @@ def may_hide(content: PageContent) -> bool:
 
 def _covered_text(content: PageContent) -> list[Finding]:
     page = _Page(content)
-    if not page.may_hide():
+    if content.skimmed:
         return []
     gave_up = False
     try:

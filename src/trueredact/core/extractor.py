@@ -53,7 +53,7 @@ from math import hypot, prod
 import pymupdf
 import pymupdf.mupdf as _mupdf
 
-from .detector import may_hide
+from .detector import is_light, may_hide
 from .geometry import BBox, Point, Region, area, intersect, union
 from .models import Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
 from .pixels import PagePixels
@@ -513,9 +513,40 @@ def _span(raw: dict, text: str, chars: tuple[Char, ...] = ()) -> TextSpan:
 def _spans(trace: list[dict]) -> Iterator[TextSpan]:
     """The runs of text alone, enough to see that nothing can hide them."""
     for raw in trace:
-        text = "".join(text for text, _ in _glyphs(raw["chars"]))
+        size, box = float(raw["size"]), raw["bbox"]
+        side = 1 if abs(raw["dir"][0]) >= abs(raw["dir"][1]) else 0
+        lines = [raw["chars"]]
+        if box[side + 2] - box[side] > 1.6 * size:
+            # A paragraph in one run. Its box would reach over all that stands beside
+            # its short lines
+            lines = []
+            level = None
+            for char in raw["chars"]:
+                if level is None or abs(char[2][side] - level) > 0.3 * size:
+                    lines.append([])
+                level = char[2][side]
+                lines[-1].append(char)
+        color = _rgb(raw.get("color"))
+        for chars in lines:
+            glyphs = _glyphs(chars)
+            text = "".join(text for text, _ in glyphs)
+            if not text.strip():
+                continue
+            part = union(map(_bbox, (c[3] for c in chars))) if lines[1:] else box
+            light = color is not None and is_light(color)
+            rough = _rough_letters(raw, glyphs) if light else ()
+            yield _span(raw | {"bbox": part}, text, tuple(rough))
+
+
+def _rough_letters(raw: dict, glyphs) -> Iterator[Char]:
+    """Letters about where they are, good enough to see whether something shows there."""
+    size, direction = float(raw["size"]), raw["dir"]
+    for text, char in glyphs:
         if text.strip():
-            yield _span(raw, text)
+            x0, y0, x1, y1 = _bbox(char[3])
+            wide = x1 - x0 if abs(direction[0]) >= abs(direction[1]) else y1 - y0
+            ink = _estimated_ink(text, char[2], 0.0, wide, size, direction)
+            yield Char(text, union((x, y, x, y) for x, y in ink), _point(char[2]))
 
 
 def read_letters(page: pymupdf.Page, trace: list[dict]) -> Iterator[TextSpan]:
@@ -575,8 +606,8 @@ def _polygons(items) -> list[list[Point]]:
             polygons.append(corners if item[2] > 0 else corners[::-1])
             continue
         if kind == "qu":
-            quad = item[1]
-            polygons.append([_point(p) for p in (quad.ul, quad.ur, quad.lr, quad.ll)])
+            left, right, low_left, low_right = map(_point, item[1])
+            polygons.append([left, right, low_right, low_left])
             continue
         points = [_point(p) for p in item[1:]]
         if not polygons or polygons[-1][-1] != points[0] or items[0] is item:
@@ -710,7 +741,9 @@ def _shapes(page: pymupdf.Page):
     looks like a solid box.
     """
     layers = _Layers()
-    for path in page.get_drawings(extended=True):
+    # The C version: get_drawings turns every point into an object first, which takes
+    # longer than all the rest on a page with a map
+    for path in page.get_cdrawings(extended=True):
         if path["type"] in ("clip", "group"):
             layers.enter(path)
             continue
@@ -922,11 +955,14 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
                 painted=tuple(painted),
                 hidden_layers=tuple(_hidden_layers(page, trace)),
                 pixels=PagePixels(page.parent, page_number, _diagnostics_lock),
+                skimmed=True,
             )
-            if any(map(_has_block_letters, spans)) or may_hide(content):
+        if any(map(_has_block_letters, spans)) or may_hide(content):
+            with _mupdf_errors() as more:
                 spans = tuple(read_letters(page, trace))
-                shapes = (*content.shapes, *_block_letters(spans))
-                content = replace(content, spans=spans, shapes=shapes)
+            errors += more
+            shapes = (*content.shapes, *_block_letters(spans))
+            content = replace(content, spans=spans, shapes=shapes, skimmed=False)
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
         return PageContent(
             page_number=page_number,
