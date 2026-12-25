@@ -20,7 +20,16 @@ def prepare():
         print("installing the producers", flush=True)
         subprocess.run([sys.executable, "-m", "venv", CACHE / "venv"], check=True)
         subprocess.run(
-            [python, "-m", "pip", "install", "-q", "-r", HERE / "requirements.txt"],
+            [
+                python,
+                "-m",
+                "pip",
+                "install",
+                "-q",
+                "--no-cache-dir",
+                "-r",
+                HERE / "requirements.txt",
+            ],
             check=True,
         )
     if not (CACHE / "node/node_modules/pdf-lib").exists():

@@ -585,9 +585,26 @@ def papers(rng):
         for _ in range(6):
             mark = next(marks)
             tool = next(stampers)
-            if mark in ("yellow",):
+            if mark == "yellow":
                 tool = "Cairo"
-            out.append(marked(rng, TEXTS, "latin", producer, mark, tool, **kw))
+            plan = marked(rng, TEXTS, "latin", producer, mark, tool, **kw)
+            if mark == "yellow":
+                # A stamped Cairo page is an isolated group, so its Multiply never meets
+                # the text and the yellow is opaque. First listed as clean, which was wrong:
+                # both poppler and MuPDF draw a plain yellow box with no name in it.
+                names = [
+                    r[0]
+                    for line in plan.doc.paragraphs
+                    for r in line
+                    if isinstance(r, tuple)
+                ]
+                plan.style, plan.verdict, plan.text = (
+                    "opaque highlight",
+                    "leak",
+                    names[0],
+                )
+                plan.why = "Multiply inside an isolated group hides the text"
+            out.append(plan)
         for _ in range(3):
             look = next(looks)
             if look == "cover" and "Office" in producer:

@@ -127,6 +127,8 @@ class Folder:
                 checks.append(f"text {stored} for poppler")
             if hide and not looks_hidden(data, hide):
                 checks.append("hidden area is not flat")
+        if plan.verdict == "clean" and hide and looks_hidden(data, hide):
+            checks.append("text cannot be seen")
         slug = re.sub(r"\W+", "-", f"{producer} {plan.style}").strip("-").lower()
         name = f"{len(self.cases):04d}-{slug}.pdf"
         (self.path / name).write_bytes(data)
@@ -249,7 +251,7 @@ def typeset(producer, plans, rng, tmp):
             elif plan.tool != "native":
                 with STAMPING:
                     data = draw.stamp(data, draw.Sheet(ops, docs.A4), plan.tool)
-            if plan.mark not in ("redact", "half"):
+            if plan.mark not in ("redact", "half", "applied"):
                 hide = hidden
         extra = "" if plan.tool == "native" else f"; mark added with {plan.tool}"
         if plan.rewrite:
