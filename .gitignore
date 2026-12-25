@@ -8,3 +8,6 @@ build/
 
 # Fixtures are generated, not authored — generate_fixtures.py is the source of truth.
 tests/fixtures/*.pdf
+
+# Built from web/ by web/scripts/build-local.mjs, for the Python package
+/src/trueredact/app/

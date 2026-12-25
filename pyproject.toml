@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=62.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -33,6 +33,15 @@ dev = ["mypy>=2.5", "pytest>=8", "pytest-xdist>=3.6", "ruff>=0.16"]
 
 [project.scripts]
 trueredact = "trueredact.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+# The web app for `trueredact ui`, made by web/scripts/build-local.mjs. Without it
+# everything else still works, and `ui` says what is missing.
+trueredact = ["app/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

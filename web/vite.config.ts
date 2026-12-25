@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -55,10 +55,28 @@ const serviceWorker = (): Plugin => ({
   },
 })
 
-export default defineConfig({
+// `trueredact ui` serves this build with the engine of the computer, so the 25 MB of
+// browser engine stay out, and nobody has to download them to build it.
+const LOCAL_OUT = '../src/trueredact/app'
+const NO_ENGINE = '\0no-engine'
+const withoutEngine = (): Plugin => ({
+  name: 'without-engine',
+  apply: 'build',
+  enforce: 'pre',
+  resolveId: (id) =>
+    id.endsWith('/engine/manifest.json') || id === './manifest.json' ? NO_ENGINE : null,
+  load: (id) => (id === NO_ENGINE ? 'export default { version: "", wheel: "", sizes: {} }' : null),
+  closeBundle: () => rmSync(`${LOCAL_OUT}/engine`, { recursive: true, force: true }),
+})
+
+export default defineConfig(({ mode }) => ({
   // Relative, so one build works at /trueredact/ on GitHub Pages and at / in the local program.
   base: './',
-  plugins: [react(), policy(), serviceWorker()],
-  worker: { format: 'es' },
-  build: { target: ['chrome111', 'firefox115', 'safari16.4'], assetsInlineLimit: 0 },
-})
+  plugins: [react(), policy(), mode === 'program' ? withoutEngine() : serviceWorker()],
+  worker: { format: 'es', plugins: () => (mode === 'program' ? [withoutEngine()] : []) },
+  build: {
+    target: ['chrome111', 'firefox115', 'safari16.4'],
+    assetsInlineLimit: 0,
+    ...(mode === 'program' && { outDir: LOCAL_OUT, emptyOutDir: true }),
+  },
+}))
