@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 sys.path.insert(0, str(ROOT / "src"))
 
 import generate_fixtures
+
 from trueredact.session import EngineError, Session
 
 BLACK = (0, 0, 0)
