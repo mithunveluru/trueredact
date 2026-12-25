@@ -160,6 +160,8 @@ export class WorkerEngine implements Engine {
       }
       this.setLoad({ state: 'ready' })
     } catch (error) {
+      // Nothing about a file can be in here, the engine never saw one.
+      console.warn('The engine did not load.', error)
       this.stop()
       const code = navigator.onLine ? 'load_failed' : 'offline'
       this.setLoad({ state: 'failed', code })

@@ -38,7 +38,7 @@ export function Fixed(props: {
   )
 
   return (
-    <div className="work fixed" data-verdict={fix.manual.length ? 'uncertain' : 'clean'}>
+    <div className="fixed" data-verdict={fix.manual.length ? 'uncertain' : 'clean'}>
       <div className="answer">
         <h1 tabIndex={-1} className="verdict">
           {fix.manual.length ? plural('fixed.title_manual', fix.manual.length) : t('fixed.title')}
@@ -76,8 +76,8 @@ export function Fixed(props: {
             </figcaption>
             {closeUp(spot, 'original')}
             {open && (
-              <p className="evidence" dir="auto">
-                {spot.text}
+              <p className="evidence">
+                <bdi>{spot.text}</bdi>
               </p>
             )}
           </figure>

@@ -51,12 +51,15 @@ export function Marks(props: {
   )
 }
 
-/** The recovered text, set where it sits on the page. */
+/** The box taken away, and the recovered text set where it sits on the page. */
 export function Letters({ finding, size }: { finding: Finding; size: PageSize }) {
   const { boxes, text } = finding
   const lines = boxes.length === 1 ? [text] : text.split('\n')
   if (lines.length !== boxes.length) return null
-  return boxes.map((box, i) => {
+  const peeled = finding.cover.map((box, i) => (
+    <div key={`cover-${i}`} className="peeled" style={place(box)} />
+  ))
+  const letters = boxes.map((box, i) => {
     const width = (box[2] - box[0]) * size.width
     const height = (box[3] - box[1]) * size.height
     return (
@@ -73,4 +76,5 @@ export function Letters({ finding, size }: { finding: Finding; size: PageSize })
       </svg>
     )
   })
+  return [...peeled, ...letters]
 }

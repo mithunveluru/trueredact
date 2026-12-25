@@ -116,8 +116,8 @@ function Item({
       {finding.text && (
         <div className="item-text">
           {open ? (
-            <p className="evidence" dir="auto">
-              {finding.text}
+            <p className="evidence">
+              <bdi>{finding.text}</bdi>
             </p>
           ) : (
             <p className="masked">

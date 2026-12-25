@@ -74,12 +74,19 @@ export function I18nProvider(props: {
   })
 
   const setLanguage = useCallback((next: Language) => {
-    try {
-      localStorage.setItem(STORED, next)
-    } catch {
-      // Not remembered, but still switched.
-    }
-    void loadMessages(next).then((loaded) => setCurrent({ language: next, messages: loaded }))
+    loadMessages(next).then(
+      (loaded) => {
+        setCurrent({ language: next, messages: loaded })
+        try {
+          localStorage.setItem(STORED, next)
+        } catch {
+          // Not remembered, but still switched.
+        }
+      },
+      () => {
+        // No connection and no saved copy yet. The page stays in the language it has.
+      },
+    )
   }, [])
 
   const value = useMemo<I18n>(() => {
