@@ -30,6 +30,16 @@ def pdf(tmp_path):
     return build
 
 
+def scanned_page():
+    """A photo of a page: there is no text to check, so nothing can be ruled out."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 80))
+    pix.clear_with(200)
+    page.insert_image(page.rect, pixmap=pix)
+    return doc.tobytes()
+
+
 def test_installed_entry_point_help_exits_zero():
     """Covers the console-script wiring, which in-process tests cannot reach."""
     result = subprocess.run(
@@ -60,7 +70,7 @@ def test_properly_redacted_document_exits_zero(pdf):
 
 def test_unauditable_page_exits_three_not_zero(pdf, capsys):
     """A document we could not fully audit must not report as all-clear."""
-    code = main(["scan", pdf("scan.pdf", fx.image_cover())])
+    code = main(["scan", pdf("scan.pdf", scanned_page())])
     assert code == EXIT_UNCERTAIN
     assert "could not be audited" in capsys.readouterr().out
 
@@ -75,13 +85,13 @@ def join(*parts):
 
 
 def test_a_leak_outranks_uncertainty_in_the_exit_code(pdf):
-    data = join(fx.fake_redacted(), fx.image_cover())
+    data = join(fx.fake_redacted(), scanned_page())
     assert main(["scan", pdf("both.pdf", data)]) == EXIT_LEAK
 
 
 def test_unchecked_pages_are_named_right_after_the_leaks(pdf, capsys):
     """A reader who fixes the leak must not take the other pages as checked."""
-    data = join(fx.fake_redacted(), fx.image_cover(), fx.clean(), fx.image_cover())
+    data = join(fx.fake_redacted(), scanned_page(), fx.clean(), scanned_page())
     main(["scan", pdf("both.pdf", data)])
     lines = capsys.readouterr().out.splitlines()
     (leak,) = [i for i, line in enumerate(lines) if "FAKE REDACTION FOUND" in line]
@@ -89,7 +99,7 @@ def test_unchecked_pages_are_named_right_after_the_leaks(pdf, capsys):
 
 
 def test_unchecked_pages_are_named_when_there_is_no_leak(pdf, capsys):
-    main(["scan", pdf("both.pdf", join(fx.clean(), fx.image_cover()))])
+    main(["scan", pdf("both.pdf", join(fx.clean(), scanned_page()))])
     out = capsys.readouterr().out
     assert "NOT FULLY CHECKED: page(s) 2 " in out
     assert "no fake redaction found on the pages that could be checked" in out
