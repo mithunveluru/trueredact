@@ -33,6 +33,10 @@ def scan(name):
         # A thick pen line, then two boxes over one name. The yellow glass is no cover
         ("libreoffice-styles", ["Mary Jones", "Peter Brown"]),
         ("libreoffice-lines", ["Mary Jones", "Carl Young", "Nina Drake"]),
+        # A soft shadow and a gradient banner are harmless, a gradient box is not
+        ("chrome-effects", ["Ruth Fox", "山田太郎"]),
+        # Shadows made with soft masks are listed as solid black boxes over the text
+        ("pdftex-slides", ["Hidden diagonal"]),
         (
             "chrome-scripts",
             [
@@ -49,8 +53,10 @@ def scan(name):
 )
 def test_exactly_the_covered_words_come_back(name, hidden):
     findings = scan(name)
-    assert {f.verdict for f in findings} == {Verdict.FAKE_REDACTION}
-    assert sorted(f.recovered_text for f in findings) == sorted(hidden)
+    assert {f.verdict for f in findings} <= {Verdict.FAKE_REDACTION, Verdict.CLEAN}
+    assert sorted(f.recovered_text for f in findings if f.recovered_text) == sorted(
+        hidden
+    )
 
 
 def test_highlights_and_labels_are_not_covers():

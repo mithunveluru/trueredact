@@ -46,6 +46,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import lru_cache
 from itertools import pairwise
 from math import hypot, prod
 
@@ -128,10 +129,18 @@ def _bbox(raw) -> BBox:
     PDF rectangles may be stored with either corner first; MuPDF passes that
     through, and an un-normalized box silently breaks intersection arithmetic.
     """
-    x0, y0, x1, y1 = (float(v) for v in tuple(raw)[:4])
-    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    x0, y0, x1, y1 = raw
+    if x0 <= x1 and y0 <= y1:
+        return (float(x0), float(y0), float(x1), float(y1))
+    return (
+        float(min(x0, x1)),
+        float(min(y0, y1)),
+        float(max(x0, x1)),
+        float(max(y0, y1)),
+    )
 
 
+@lru_cache(maxsize=4096)
 def _decode(code: int) -> str:
     """One character, safe to write anywhere. What the font cannot name becomes a
     visible placeholder, because the letter is still there for a reader to uncover."""
@@ -235,6 +244,7 @@ class _ReadingOrder:
         return None
 
 
+@lru_cache(maxsize=4096)
 def _right_to_left(text: str) -> bool:
     return any(unicodedata.bidirectional(char) in ("R", "AL") for char in text)
 
@@ -255,13 +265,18 @@ _LOW_LETTERS = frozenset("acemnorsuvwxz")
 _TAILS = frozenset("gjpqy,;()[]{}Q")
 
 
+@lru_cache(maxsize=4096)
+def _heights(text: str) -> tuple[float, float]:
+    letters = set(text)
+    return -0.20 if letters & _TAILS else 0.0, 0.46 if letters <= _LOW_LETTERS else 0.70
+
+
 def _estimated_ink(
     text: str, origin, start: float, end: float, size: float, direction
 ) -> list:
     """Corners of roughly where a letter has ink, for text MuPDF gives no exact box
     for. Heights are those of common book and office fonts, in parts of the size."""
-    top = 0.46 if set(text) <= _LOW_LETTERS else 0.70
-    low = -0.20 if set(text) & _TAILS else 0.0
+    low, top = _heights(text)
     dx, dy = direction
     ox, oy = origin
     return [
@@ -272,7 +287,7 @@ def _estimated_ink(
 
 def _exact(ink, font_box: BBox, text: str, direction) -> bool:
     """Did MuPDF measure this letter? For some fonts it repeats the tall font box."""
-    if area(_bbox(ink)) <= 0:
+    if ink[0] == ink[2] or ink[1] == ink[3]:
         return False
     across = 1 if abs(direction[0]) > 0.5 else 0
     tall = font_box[across + 2] - font_box[across]
@@ -317,13 +332,17 @@ def _chars(glyphs, reading: _ReadingOrder, size: float, direction, fallback_line
         elif known is not None and _exact(known[1], box, text, direction):
             box = _bbox(known[1])
         elif area(box) > 0:
-            middle = _estimated_ink(text, origin, 0.0, 0.01, size, direction)
-            low = union((x, y, x, y) for x, y in middle)
-            box = (
-                (box[0], low[1], box[2], low[3])
-                if abs(direction[0]) > 0.5
-                else (low[0], box[1], low[2], box[3])
-            )
+            down, up = (size * height for height in _heights(text))
+            if abs(direction[0]) > 0.5:
+                turn = direction[0]
+                box = _bbox(
+                    (box[0], origin[1] - turn * up, box[2], origin[1] - turn * down)
+                )
+            else:
+                turn = direction[1]
+                box = _bbox(
+                    (origin[0] + turn * down, box[1], origin[0] + turn * up, box[3])
+                )
         yield Char(text, box, origin, space_before, order, line, corners)
 
 
@@ -611,21 +630,28 @@ def _block_letters(spans):
                     )
 
 
-def _images(page: pymupdf.Page, operations):
-    """Pictures and gradients. A picture gets a paint order only if the list of
-    paint operations agrees with MuPDF's own list of pictures on this page."""
-    listed = sum(kind in _PAINTED_TYPES for kind, *_ in operations)
-    known = page.get_image_info()
-    trusted = listed >= len(known)
-    if not trusted:
-        for info in known:
-            yield ImageBox(_bbox(info["bbox"]))
-    for order, (kind, box, *_) in enumerate(operations):
-        if kind in _PAINTED_TYPES and trusted:
-            yield ImageBox(_bbox(box), order)
-        elif kind == "fill-shade":
-            whole = page.cropbox
-            yield ImageBox((0.0, 0.0, whole.width, whole.height), order, gradient=True)
+def _images(page: pymupdf.Page, operations) -> list[ImageBox]:
+    """Pictures and gradients, matched to their place in the list of operations.
+
+    MuPDF's list of pictures has both, in paint order, with the area they really
+    fill. The list of operations has the order, but no usable area for a gradient.
+    Only if both agree on the count is the order relied on.
+    """
+    kinds = (*_PAINTED_TYPES, "fill-shade")
+    orders = [i for i, (kind, *_) in enumerate(operations) if kind in kinds]
+    known = [_bbox(info["bbox"]) for info in page.get_image_info()]
+    if len(orders) == len(known):
+        return [
+            ImageBox(box, order, gradient=operations[order][0] == "fill-shade")
+            for box, order in zip(known, orders, strict=True)
+        ]
+    pictures = [i for i in orders if operations[i][0] in _PAINTED_TYPES]
+    whole = (0.0, 0.0, page.cropbox.width, page.cropbox.height)
+    return [ImageBox(_bbox(operations[i][1]), i) for i in pictures] + [
+        ImageBox(whole, i, gradient=True)
+        for i in orders
+        if operations[i][0] == "fill-shade"
+    ]
 
 
 def _redactions(page: pymupdf.Page):
@@ -666,13 +692,18 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
         with _mupdf_errors() as errors:
             spans = tuple(_text_spans(page))
             operations = page.get_bboxlog()
+            images = _images(page, operations)
+            painted = [box for _, box, *_ in operations]
+            for image in images:
+                if image.paint_order is not None:
+                    painted[image.paint_order] = image.bbox
             content = PageContent(
                 page_number=page_number,
                 spans=spans,
                 shapes=(*_shapes(page), *_block_letters(spans)),
-                images=tuple(_images(page, operations)),
+                images=tuple(images),
                 redactions=tuple(_redactions(page)),
-                painted=tuple(box for _, box, *_ in operations),
+                painted=tuple(painted),
                 pixels=PagePixels(page.parent, page_number, _diagnostics_lock),
             )
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring

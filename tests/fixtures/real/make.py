@@ -42,6 +42,21 @@ CHROME = {
 <p lang="he" dir="rtl">מר <b class="c">דוד כהן 42</b> הגיע</p>""",
 }
 
+CHROME["chrome-effects"] = """<style>i{position:absolute;inset:0}</style>
+<div style="box-shadow:0 2px 8px #0003;border-radius:8px;padding:8px">Card with a shadow</div>
+<p style="background:linear-gradient(90deg,#036,#9cf);color:#fff">Banner on a gradient</p>
+<p>Fade <span style="position:relative">Ruth Fox<i
+ style="background:linear-gradient(#000,#333)"></i></span> here.</p>
+<div style="writing-mode:vertical-rl;height:120px">客様<span style="position:relative">山田太郎<i
+ style="background:#000"></i></span>です</div>"""
+
+SLIDES = r"""\documentclass{beamer}\usetheme{Warsaw}\usepackage{tikz}\begin{document}
+\begin{frame}{Results of the year}\begin{itemize}\item<1-> First \item<2-> Second\end{itemize}
+\begin{block}{A block with a soft shadow}Plain text\end{block}\end{frame}
+\begin{frame}{Drawing}\begin{tikzpicture}\node[rotate=45] (a) at (0,0){Hidden diagonal};
+\fill[rotate=45] (-1.6,-.3) rectangle (1.6,.3);\node[rotate=45] at (4,0){Open diagonal};
+\end{tikzpicture}\end{frame}\end{document}"""
+
 TEX = r"""\documentclass{article}\usepackage[T1]{fontenc}\usepackage{lmodern,xcolor}
 \usepackage[paperwidth=12cm,paperheight=8cm,margin=1cm]{geometry}\pagestyle{empty}
 \newcommand{\cover}[1]{\leavevmode\setbox0=\hbox{#1}\rlap{\copy0}%
@@ -143,9 +158,11 @@ def main() -> None:
                 f"{name}.html",
                 cwd=tmp,
             )
-        (work / "pdftex.tex").write_text(TEX, encoding="utf-8")
-        _run("pdflatex", "-interaction=batchmode", "pdftex.tex", cwd=tmp)
-        (HERE / "pdftex-part.pdf").write_bytes((work / "pdftex.pdf").read_bytes())
+        for name, source in {"pdftex-part": TEX, "pdftex-slides": SLIDES}.items():
+            (work / f"{name}.tex").write_text(source, encoding="utf-8")
+            for _ in range(2):
+                _run("pdflatex", "-interaction=batchmode", f"{name}.tex", cwd=tmp)
+            (HERE / f"{name}.pdf").write_bytes((work / f"{name}.pdf").read_bytes())
         for name, body in LIBREOFFICE.items():
             (work / f"{name}.fodg").write_text(ODF % body, encoding="utf-8")
             _run(

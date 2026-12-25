@@ -414,6 +414,50 @@ def test_pictures_text_and_shapes_share_one_paint_order():
 # --------------------------------------------------------- odd text, and big pages
 
 
+@pytest.mark.parametrize("angle", [17, 45, 90, 135, 180, 270])
+def test_text_and_box_at_any_angle(angle):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    turn = (pymupdf.Point(200, 150), pymupdf.Matrix(angle))
+    page.insert_text((200, 150), LINE, fontsize=12, morph=turn)
+    rect = pymupdf.Rect(150 + LEFT, 140, 150 + RIGHT, 154)
+    page.draw_rect(rect, color=None, fill=(0, 0, 0), morph=turn)
+    assert answer(doc.tobytes()) == [("covered", "John Smith")]
+
+
+def test_text_painted_twice_to_look_bold_comes_back_once():
+    data = build(
+        HIDING["black box"],
+        before=(f"BT /helv 12 Tf {X + 0.3} {300 - Y} Td ({LINE}) Tj ET"),
+    )
+    assert answer(data) == [("covered", "John Smith")]
+
+
+def test_tiny_text_is_still_text():
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((50, 50), "John Smith", fontsize=0.8)
+    page.draw_rect(pymupdf.Rect(45, 45, 60, 55), color=None, fill=(0, 0, 0))
+    assert answer(doc.tobytes()) == [("covered", "John Smith")]
+
+
+def test_a_filled_in_form_field_under_a_box_annotation():
+    """Viewers paint fields after boxes, so black typing lands on a black box."""
+
+    def add(page):
+        field = pymupdf.Widget()
+        field.field_name = "name"
+        field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        field.rect = pymupdf.Rect(50, 100, 200, 120)
+        field.field_value = "Mary Jones"
+        page.add_widget(field)
+        annot = page.add_rect_annot(pymupdf.Rect(45, 95, 205, 125))
+        annot.set_colors(stroke=(0, 0, 0), fill=(0, 0, 0))
+        annot.update()
+
+    assert answer(build(annotate=add)) == [("covered", "Mary Jones")]
+
+
 def test_malformed_unicode_survives_the_json_report(tmp_path):
     doc = pymupdf.open("pdf", build(HIDING["black box"]))
     font = next(

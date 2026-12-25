@@ -121,6 +121,24 @@ class PagePixels:
         )
         return edges <= _EDGE_SHARE * 2 * len(rows) * len(rows[0]), low, high
 
+    @staticmethod
+    def grey_of(color: tuple[float, float, float]) -> int:
+        """The grey this colour has on the rendered page. MuPDF does the conversion,
+        because its colour profiles give other values than the usual formula."""
+        dot = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 1, 1), False)
+        dot.set_pixel(0, 0, tuple(round(255 * min(max(c, 0.0), 1.0)) for c in color))
+        return pymupdf.Pixmap(pymupdf.csGRAY, dot).samples[0]
+
+    def grey(self, x: float, y: float) -> int | None:
+        """How light the page is at one point, 0 to 255."""
+        picture = self._page_with()
+        if not picture:
+            return None
+        samples, width, height, stride, scale, left, top = picture
+        column, row = int(x * scale - left), int(y * scale - top)
+        inside = 0 <= column < width and 0 <= row < height
+        return samples[row * stride + column] if inside else None
+
     def shows_through(self, box: BBox) -> bool | None:
         """Is the letter still visible although a picture lies over it?
 

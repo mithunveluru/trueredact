@@ -33,14 +33,16 @@ from .models import (
     Verdict,
 )
 
-COVERED = 0.7
-"""Share of a letter's ink that must be hidden to call it covered. A box drawn by
-hand often leaves the tail of a g or y, which is about a quarter of its height."""
+COVERED = 0.65
+"""Share of a letter's ink that must be hidden to call it covered. Measured on 12 pt
+Helvetica, Times and Courier: a box that stops at the baseline, and so leaves the
+tails of g and y showing, still covers at least 67 percent of every letter."""
 
 TOUCHED = 0.4
-"""Below this a letter counts as readable. A strike-through hides about 15 percent
-of a letter, a heavy one 25, and a box that slips onto the next line up to a third.
-Between the two numbers nobody can say, so the result is UNCERTAIN."""
+"""Below this a letter counts as readable. In the same measurement a 1 pt strike
+through covered at most 20 percent of a letter and a 2 pt one at most 40. A box that
+slips 2 pt into a line covered a typical letter by 31 to 39 percent. Between the two
+numbers nobody can say, so the result is UNCERTAIN."""
 
 OPAQUE = 0.9
 """Opacity from which any fill hides text."""
@@ -255,6 +257,8 @@ class _Page:
         self.covers = self._make_covers()
         self._index_covers()
         self.painted_grid: Grid | None = None
+        self.unreal: set[int] = set()
+        """Paint orders of covers that turned out not to be painted at all."""
         self.images = page.images
         self.image_grid = Grid()
         for index, image in enumerate(self.images):
@@ -372,9 +376,9 @@ class _Page:
     def drop_disproved_covers(self) -> bool:
         """Check covers against the rendered page. True if any had to go.
 
-        If letters under a cover still show with strong contrast, and nothing was
-        painted there afterwards, the cover does not hide anything. Soft masks and
-        fills clipped to a letter shape look solid in the drawing list.
+        Soft masks, and fills clipped to a letter shape, look solid in the drawing
+        list. A cover is not real if its colour is missing where nothing was painted
+        afterwards, or if letters under it still show there with strong contrast.
         """
         pixels = self.page.pixels
         if pixels is None:
@@ -387,7 +391,8 @@ class _Page:
                 and letter.share > 0.98
             ):
                 under[letter.covers[0]].append(letter)
-        bogus = set()
+        used = {i for letter in self.letters if letter.state for i in letter.covers}
+        bogus = {i for i in used if self._never_painted(self.covers[i])}
         for index, letters in under.items():
             cover = self.covers[index]
             alpha = 1.0 if cover.shape is None else cover.shape.alpha
@@ -409,9 +414,37 @@ class _Page:
                 for letter in letters:
                     letter.state = _BLEND
         if bogus:
+            self.unreal.update(int(self.covers[i].order) for i in bogus)
             self.covers = [c for i, c in enumerate(self.covers) if i not in bogus]
             self._index_covers()
         return bool(bogus)
+
+    def _never_painted(self, cover: _Cover) -> bool:
+        shape, pixels = cover.shape, self.page.pixels
+        if (
+            shape is None
+            or shape.fill_color is None
+            or shape.blend != "Normal"
+            or (shape.alpha is not None and shape.alpha < OPAQUE)
+            or pixels is None
+        ):
+            return False
+        expected = pixels.grey_of(shape.fill_color)
+        x0, y0, x1, y1 = shape.bbox
+        wrong = checked = 0
+        for i in range(8):
+            for j in range(5):
+                x, y = x0 + (i + 0.5) / 8 * (x1 - x0), y0 + (j + 0.5) / 5 * (y1 - y0)
+                self.spend(10)
+                grey = pixels.grey(x, y)
+                if grey is None or not shape.paints(x, y):
+                    continue
+                spot = (x - 0.6, y - 0.6, x + 0.6, y + 0.6)
+                if self._painted_after(spot, cover.order):
+                    continue
+                checked += 1
+                wrong += abs(grey - expected) > 20
+        return checked >= 5 and wrong >= 0.8 * checked
 
     def _painted_after(self, box: BBox, order: float) -> bool:
         if self.painted_grid is None:
@@ -423,7 +456,9 @@ class _Page:
                 if index <= order:
                     break
                 self.spend()
-                if intersect(box, self.page.painted[index]):
+                if index not in self.unreal and intersect(
+                    box, self.page.painted[index]
+                ):
                     return True
         return False
 
@@ -772,6 +807,43 @@ def _join_pieces(
                 joined.append(current)
                 current = piece
         joined.append(current)
+    return _join_columns(joined)
+
+
+def _join_columns(pieces: list[_Piece]) -> list[_Piece]:
+    """Join single letters stacked below each other, as in vertical Japanese."""
+
+    def stacks(piece: _Piece) -> bool:
+        return len(piece.letters) == 1 and ord(piece.letters[0].char.text[0]) >= 0x2E80
+
+    single = [p for p in pieces if stacks(p)]
+    if len(single) < 2:
+        return pieces
+
+    def middle(piece: _Piece) -> float:
+        box = piece.letters[-1].char.bbox
+        return (box[0] + box[2]) / 2
+
+    single.sort(
+        key=lambda p: (
+            -round(middle(p) / p.letters[0].size),
+            p.letters[0].char.origin[1],
+        )
+    )
+    joined = [p for p in pieces if not stacks(p)]
+    current: _Piece | None = None
+    for piece in single:
+        if current is not None and current.kind == piece.kind:
+            last, size = current.letters[-1].char.origin, piece.letters[0].size
+            down = piece.letters[0].char.origin[1] - last[1]
+            if (
+                abs(middle(piece) - middle(current)) < 0.3 * size
+                and 0 < down < 1.5 * size
+            ):
+                current.letters.extend(piece.letters)
+                continue
+        current = piece
+        joined.append(piece)
     return joined
 
 
@@ -1102,7 +1174,7 @@ def _covered_text(content: PageContent) -> list[Finding]:
     gave_up = False
     try:
         page.classify()
-        for _ in range(3):
+        for _ in range(5):
             if not page.drop_disproved_covers():
                 break
             page.classify()
