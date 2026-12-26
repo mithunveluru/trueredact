@@ -1,7 +1,6 @@
 # The command line
 
-`trueredact` has three commands. On Windows, write `py -m trueredact.cli` instead of
-`trueredact`.
+`trueredact` has three commands.
 
 ```bash
 trueredact scan file.pdf       # say what is hidden
@@ -9,19 +8,29 @@ trueredact fix file.pdf        # write a copy without the hidden text
 trueredact ui                  # open the window in your browser
 ```
 
+On Windows, write `py -P -m trueredact.cli` instead of `trueredact`. The `-P` matters:
+without it Python also runs files such as `json.py` from the folder you are in, and that
+can be a folder full of downloads. The same goes for `py -P -m pip`.
+
 ## scan
+
+At the end, `scan` says what it did not look at, such as text inside pictures.
 
 | Option | What it does |
 | :- | :- |
 | `--json PATH` | also write a report for other programs |
 | `--html PATH` | also write a report for people, one file that opens in any browser |
+| `--force` | let a report replace one that is already there |
 | `--max-pages N` | refuse longer files, 500 unless you change it |
 | `--max-file-size-mb N` | refuse larger files, 100 unless you change it |
 | `-v` | list clean pages too, and show details when something breaks |
 
-Both reports contain the hidden text. Treat them like the document itself.
+Both reports contain the hidden text. Treat them like the document itself. On Linux and
+macOS a report is never open to more users than the PDF is.
 
-The input file is never overwritten, also not when you name it as the report.
+A report never replaces a file that is already there, unless you add `--force`. If the name
+is a link, `--force` replaces the link and leaves the file behind it alone. The input file
+is never overwritten, also not with `--force`.
 
 ## fix
 
@@ -54,6 +63,9 @@ The original file was not changed.
 
 `--max-pages`, `--max-file-size-mb` and `-v` work as in `scan`.
 
+Control characters and characters that turn the direction of text are shown as codes, such
+as `\u202e`, in file names and in text from the PDF.
+
 ## ui
 
 `ui` opens the window in your browser. It is served by your own computer and cannot be
@@ -61,13 +73,23 @@ reached from the network. **Quit TrueRedact** in the window or Ctrl+C in the ter
 it. With `--no-browser` it prints the address instead. `--port N` picks a port. The two
 size options work here as well.
 
+## Check the package you install
+
+Each release lists the SHA-256 of its package. `install.sh` knows it and stops when the
+file it gets is another one. With `pip` you can ask for the same check, by adding the hash
+to the end of the address:
+
+```powershell
+py -P -m pip install "https://github.com/mithunveluru/trueredact/releases/download/v0.1.0/trueredact-0.1.0-py3-none-any.whl#sha256=THE_HASH_FROM_THE_RELEASE"
+```
+
 ## Exit codes
 
 | Code | `scan` | `fix` |
 | -: | :- | :- |
 | 0 | nothing found, and every page could be checked | nothing is left of what was found |
 | 1 | hidden text found | hidden text is still there |
-| 2 | could not run, or a report could not be written | could not run, or the copy could not be written |
+| 2 | could not run, a report name is taken, or a report could not be written | could not run, or the copy could not be written |
 | 3 | no leak found, but something could not be decided | only undecided places are left |
 | 130 | stopped with Ctrl+C | stopped with Ctrl+C |
 
