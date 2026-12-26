@@ -17,6 +17,7 @@
   "hero.open": "खुला। नीचे लिखा है {name}।",
   "engine.loading": "जाँच तैयार हो रही है: {total} में से {loaded} MB",
   "engine.starting": "जाँच शुरू हो रही है",
+  "engine.starting_for": "जाँच शुरू हो रही है, अब तक {time}",
   "engine.ready": "जाँच तैयार है और बिना इंटरनेट के चलती है।",
   "engine.saver": "जाँच का आकार {total} MB है। फ़ाइल चुनने पर यह डाउनलोड होती है।",
   "check.title": "{file} की जाँच हो रही है",

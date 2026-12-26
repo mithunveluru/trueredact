@@ -17,6 +17,7 @@
   "hero.open": "Offen. Darunter steht {name}.",
   "engine.loading": "Prüfung wird vorbereitet: {loaded} von {total} MB",
   "engine.starting": "Prüfung wird gestartet",
+  "engine.starting_for": "Prüfung wird gestartet, bisher {time}",
   "engine.ready": "Die Prüfung ist bereit und funktioniert offline.",
   "engine.saver": "Die Prüfung ist {total} MB groß. Sie wird geladen, wenn Sie eine Datei wählen.",
   "check.title": "{file} wird geprüft",

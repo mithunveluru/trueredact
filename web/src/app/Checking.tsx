@@ -35,12 +35,10 @@ export function Checking(props: {
   const spots = (progress?.found ?? []).map((finding, i) => ({ number: i + 1, finding }))
   const page = Math.min((progress?.done ?? 0) + 1, total)
   const preview = useSlowly(Math.max(page, 1), PAGE_MS)
+  // Neither step can say how far it is, so the bar only shows that it goes on.
+  const unknown = !progress && load.state !== 'loading' && load.state !== 'idle'
   const downloaded = load.state === 'loading' ? load.loaded / load.total : 0
-  const share = progress
-    ? progress.done / total
-    : ready || load.state === 'starting'
-      ? 0
-      : downloaded
+  const share = progress ? progress.done / total : downloaded
 
   return (
     <div className="work">
@@ -51,7 +49,7 @@ export function Checking(props: {
             <p>{progress ? t('check.page', { page, total }) : t('check.opening')}</p>
           ) : (
             <>
-              <EngineLine load={load} />
+              {load.state === 'starting' ? <Starting /> : <EngineLine load={load} />}
               <p>{t('check.waiting')}</p>
             </>
           )}
@@ -63,9 +61,13 @@ export function Checking(props: {
           className="progress"
           role="progressbar"
           aria-label={t('check.title', { file: props.file.name })}
-          aria-valuenow={Math.round(share * 100)}
+          aria-valuenow={unknown ? undefined : Math.round(share * 100)}
         >
-          <span style={{ transform: `scaleX(${share})` }} />
+          {unknown ? (
+            <span className="going-on" />
+          ) : (
+            <span style={{ transform: `scaleX(${share})` }} />
+          )}
         </div>
         <Announce progress={progress} />
         <button type="button" className="button" onClick={props.onCancel}>
@@ -99,6 +101,27 @@ export function Checking(props: {
         )}
       </div>
     </div>
+  )
+}
+
+/** Shorter waits need no count. */
+const COUNT_FROM = 3
+
+/** The download is over and Python starts. That takes seconds, and more on a slow device. */
+function Starting() {
+  const { t, seconds } = useI18n()
+  const [passed, setPassed] = useState(0)
+  useEffect(() => {
+    const start = performance.now()
+    const id = setInterval(() => setPassed(Math.floor((performance.now() - start) / 1000)), 250)
+    return () => clearInterval(id)
+  }, [])
+  return (
+    <p className="engine-line" data-state="starting">
+      {passed < COUNT_FROM
+        ? t('engine.starting')
+        : t('engine.starting_for', { time: seconds(passed) })}
+    </p>
   )
 }
 

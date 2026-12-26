@@ -17,6 +17,7 @@
   "hero.open": "مفتوح. المكتوب تحته {name}.",
   "engine.loading": "يجري تجهيز أداة الفحص: {loaded} من {total} م.ب",
   "engine.starting": "يجري تشغيل أداة الفحص",
+  "engine.starting_for": "يجري تشغيل أداة الفحص، مضى حتى الآن {time}",
   "engine.ready": "أداة الفحص جاهزة وتعمل دون اتصال.",
   "engine.saver": "حجم أداة الفحص {total} م.ب. تُنزَّل عندما تختار ملفًا.",
   "check.title": "يجري فحص {file}",

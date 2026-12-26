@@ -17,6 +17,7 @@
   "hero.open": "Abierto. Debajo dice {name}.",
   "engine.loading": "Preparando el revisor: {loaded} de {total} MB",
   "engine.starting": "Iniciando el revisor",
+  "engine.starting_for": "Iniciando el revisor, {time} hasta ahora",
   "engine.ready": "El revisor está listo y funciona sin conexión.",
   "engine.saver": "El revisor ocupa {total} MB. Se descarga cuando eliges un archivo.",
   "check.title": "Revisando {file}",

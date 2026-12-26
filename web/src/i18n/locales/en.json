@@ -17,6 +17,7 @@
   "hero.open": "Open. Underneath it says {name}.",
   "engine.loading": "Getting the checker ready: {loaded} of {total} MB",
   "engine.starting": "Starting the checker",
+  "engine.starting_for": "Starting the checker, {time} so far",
   "engine.ready": "The checker is ready and works offline.",
   "engine.saver": "The checker is {total} MB. It downloads when you choose a file.",
   "check.title": "Checking {file}",

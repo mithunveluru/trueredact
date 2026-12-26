@@ -63,6 +63,8 @@ interface I18n {
   rich: (key: TextKey, values: Record<string, ReactNode>) => ReactNode
   list: (items: string[]) => string
   megabytes: (bytes: number) => string
+  /** With the word for seconds. */
+  seconds: (n: number) => string
 }
 
 const Context = createContext<I18n | null>(null)
@@ -96,6 +98,11 @@ export function I18nProvider(props: {
   const value = useMemo<I18n>(() => {
     const numbers = new Intl.NumberFormat(language)
     const oneDecimal = new Intl.NumberFormat(language, { maximumFractionDigits: 1 })
+    const inSeconds = new Intl.NumberFormat(language, {
+      style: 'unit',
+      unit: 'second',
+      unitDisplay: 'long',
+    })
     const plurals = new Intl.PluralRules(language)
     const lists = new Intl.ListFormat(language, { type: 'conjunction' })
     const fill = (text: string, values: Values = {}) =>
@@ -119,6 +126,7 @@ export function I18nProvider(props: {
           .map((part, i) => <Fragment key={i}>{i % 2 ? values[part] : part}</Fragment>),
       list: (items) => lists.format(items),
       megabytes: (bytes) => oneDecimal.format(bytes / 1_000_000),
+      seconds: (n) => inSeconds.format(n),
     }
   }, [language, messages, setLanguage])
 

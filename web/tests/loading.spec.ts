@@ -1,5 +1,15 @@
 import { expect, test } from '@playwright/test'
-import { drop, heading, inEveryLook, pdf, primary, ready, view } from './helpers'
+import {
+  breakEngine,
+  choose,
+  drop,
+  heading,
+  inEveryLook,
+  pdf,
+  primary,
+  ready,
+  view,
+} from './helpers'
 
 test('a file dropped before the engine is ready is held and then checked', async ({ page }) => {
   let release = () => {}
@@ -82,6 +92,35 @@ test('a finished download says that the checker is starting', async ({ page }) =
   const full = Object.entries(times).filter(([text]) => /([\d.]+) of \1 MB/.test(text))
   for (const [text, ms] of full) expect(ms, text).toBeLessThan(700)
   expect(times['Starting the checker']).toBeGreaterThan(0)
+})
+
+test('a long start shows that it goes on', async ({ page }) => {
+  // The library arrives late, long after the last byte was counted.
+  await breakEngine(page, 'import time as _time\n_time.sleep(6)')
+  await page.goto('./')
+  await choose(page, pdf('fake_redacted'))
+  const line = page.locator('main:not([hidden]) .engine-line')
+  const bar = page.getByRole('progressbar')
+  await expect(line).toHaveText(/^Starting the checker, [3-9]\d* seconds so far$/)
+  // How far it is cannot be known, so no number is claimed.
+  await expect(bar).not.toHaveAttribute('aria-valuenow')
+  const first = await line.textContent()
+  await expect(line).not.toHaveText(first!, { timeout: 3000 })
+  const place = () =>
+    bar.locator('span').evaluate((span) => Math.round(span.getBoundingClientRect().left))
+  const seen = new Set<number>()
+  for (let i = 0; i < 6; i++) {
+    seen.add(await place())
+    await page.waitForTimeout(150)
+  }
+  expect(seen.size).toBeGreaterThan(3)
+  // With reduced motion the words alone say it.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(line).toHaveText(/seconds so far$/)
+  const still = await place()
+  await page.waitForTimeout(300)
+  if (await bar.count()) expect(await place()).toBe(still)
+  await expect(view(page, 'result')).toBeVisible()
 })
 
 test('only one of several files is checked, and that is said', async ({ page }) => {

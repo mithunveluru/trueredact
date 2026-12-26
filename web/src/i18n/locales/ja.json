@@ -17,6 +17,7 @@
   "hero.open": "開いています。下の文字は{name}です。",
   "engine.loading": "チェッカーを準備中: {total} MB中{loaded} MB",
   "engine.starting": "チェッカーを起動中",
+  "engine.starting_for": "チェッカーを起動中、ここまで{time}",
   "engine.ready": "チェッカーの準備ができました。オフラインでも使えます。",
   "engine.saver": "チェッカーは{total} MBです。ファイルを選ぶとダウンロードします。",
   "check.title": "{file}を確認中",

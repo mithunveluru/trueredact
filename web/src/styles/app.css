@@ -565,6 +565,23 @@ summary {
   transform-origin: right;
 }
 
+/* It goes on, and nobody can say how far it is. In reduced motion the words above count. */
+.progress .going-on {
+  width: 30%;
+  transition: none;
+  animation: go-on 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes go-on {
+  to {
+    transform: translateX(calc((100% / 0.3 - 100%) * var(--way, 1)));
+  }
+}
+
+[dir='rtl'] .progress .going-on {
+  --way: -1;
+}
+
 .found {
   min-height: 1.5em;
   color: var(--leak);
@@ -1215,6 +1232,12 @@ section[data-verdict='uncertain'] .evidence {
   .passing,
   .falling {
     display: none;
+  }
+
+  .progress .going-on {
+    width: 100%;
+    opacity: 0.4;
+    animation: none;
   }
 
   .hero-light,

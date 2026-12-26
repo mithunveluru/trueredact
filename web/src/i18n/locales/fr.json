@@ -17,6 +17,7 @@
   "hero.open": "Ouvert. Dessous, on lit {name}.",
   "engine.loading": "Préparation du vérificateur : {loaded} sur {total} Mo",
   "engine.starting": "Démarrage du vérificateur",
+  "engine.starting_for": "Démarrage du vérificateur, {time} pour l’instant",
   "engine.ready": "Le vérificateur est prêt et fonctionne hors ligne.",
   "engine.saver": "Le vérificateur pèse {total} Mo. Il se télécharge quand vous choisissez un fichier.",
   "check.title": "Vérification de {file}",

@@ -17,6 +17,7 @@
   "hero.open": "Aberto. Embaixo está escrito {name}.",
   "engine.loading": "Preparando o verificador: {loaded} de {total} MB",
   "engine.starting": "Iniciando o verificador",
+  "engine.starting_for": "Iniciando o verificador, {time} até agora",
   "engine.ready": "O verificador está pronto e funciona offline.",
   "engine.saver": "O verificador tem {total} MB. Ele é baixado quando você escolhe um arquivo.",
   "check.title": "Verificando {file}",
