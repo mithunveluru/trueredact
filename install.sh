@@ -89,6 +89,17 @@ EOF
 # --no-deps, so that nothing comes in that was not checked above
 pip_install() { private_pip install --quiet --no-deps "$1"; }
 
+# Without --no-build-isolation pip fetches the newest setuptools, unchecked. One gap is
+# left: where PyMuPDF has no wheel, pip builds it and fetches what that build asks for.
+pip_install_source() {
+  cat > "$WORK/build.txt" <<'EOF'
+setuptools==84.2.1 \
+  --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+EOF
+  private_pip install --quiet --require-hashes -r "$WORK/build.txt"
+  private_pip install --quiet --no-deps --no-build-isolation "$1"
+}
+
 # Puts the checked package into $WORK/wheel. Fails when there is none for this version,
 # and ends the installation when it is not the expected file.
 get_wheel() {
@@ -145,14 +156,14 @@ has_window() {
 # commands are installed alone, and the end of this script says so.
 install_package() {
   if [ -f "$REPO/src/trueredact/app/index.html" ]; then
-    pip_install "$REPO"
+    pip_install_source "$REPO"
   elif get_wheel; then
     pip_install "$WORK"/wheel/*
     echo "Installed the released version $VERSION"
   elif has_node && echo "Building the window with Node, this can take a minute" && build_window; then
-    pip_install "$WORK"
+    pip_install_source "$WORK"
   else
-    pip_install "$REPO"
+    pip_install_source "$REPO"
   fi
 }
 

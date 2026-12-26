@@ -150,9 +150,11 @@ def test_the_pdf_library_is_pinned_by_hash_to_the_version_we_need(box):
     assert need in script
     assert len(set(re.findall(r"--hash=sha256:([0-9a-f]{64})\b", script))) >= 9
     assert box.run(NO_WINDOW=1).returncode == 0
-    first, last = box.installed()
-    assert "--require-hashes" in first
+    *checked, last = box.installed()
+    assert checked and all("--require-hashes" in line for line in checked)
     assert "--no-deps" in last, "nothing may come in without a hash"
+    assert "--no-build-isolation" in last, "else pip fetches the newest build tool"
+    assert re.search(r"^setuptools==[\d.]+ ", script, re.MULTILINE)
 
 
 def test_python_files_in_the_current_folder_are_never_run(box, tmp_path):
