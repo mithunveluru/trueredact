@@ -148,24 +148,6 @@ export async function expectNothingCutOff(page: Page, state: string) {
   expect(cut, state).toEqual([])
 }
 
-/**
- * The text size a person has set in the browser, twice the usual one. Every rem grows, and
- * the width of the screen does not. That is not the same as a small screen or a zoom.
- */
-export async function doubleText(page: Page) {
-  if (page.context().browser()!.browserType().name() === 'chromium') {
-    const session = await page.context().newCDPSession(page)
-    await session.send('Page.setFontSizes', { fontSizes: { standard: 32, fixed: 26 } })
-  } else {
-    // Other browsers cannot be told by a test. This comes close, but media queries stay.
-    await page.addInitScript(() => {
-      const sheet = new CSSStyleSheet()
-      sheet.replaceSync('html { font-size: 200% }')
-      document.adoptedStyleSheets = [sheet]
-    })
-  }
-}
-
 /** Light, dark and right to left, in the state the page is in now. */
 export async function inEveryLook(page: Page, state: string) {
   for (const colorScheme of ['light', 'dark'] as const) {

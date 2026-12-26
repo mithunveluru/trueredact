@@ -21,11 +21,14 @@ ul {
 }
 
 html {
+  background: var(--paper);
   -webkit-text-size-adjust: 100%;
 }
 
+/* Asked for its width in place of the screen. The unit em in a media query knows only the text
+   size set in the browser, and nothing of one set by a style sheet, as in Safari. */
 body {
-  background: var(--paper);
+  container: page / inline-size;
   color: var(--ink);
   font: 1rem/1.5 var(--sans);
   overflow-wrap: break-word;
@@ -416,7 +419,7 @@ summary {
   --way: -1;
 }
 
-@media (min-width: 40rem) {
+@container page (min-width: 40em) {
   .hero-window {
     --part: 0.42;
   }
@@ -511,7 +514,7 @@ summary {
 }
 
 /* Room for the longest of its texts, so that nothing below it moves while it changes. */
-@media (max-width: 30rem) {
+@container page (max-width: 30em) {
   .engine-line {
     min-height: 3rem;
   }
@@ -526,7 +529,7 @@ summary {
   gap: 1.5rem 3rem;
 }
 
-@media (min-width: 60rem) {
+@container page (min-width: 60em) {
   .work {
     grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 24rem);
   }
@@ -756,7 +759,7 @@ summary {
 }
 
 /* No room for all three in one line: the page number goes above its two buttons. */
-@media (max-width: 30rem) {
+@container page (max-width: 30em) {
   .pager {
     grid-template-columns: 1fr 1fr;
   }
@@ -1048,7 +1051,7 @@ section[data-verdict='uncertain'] .evidence {
   gap: 1.5rem;
 }
 
-@media (min-width: 48rem) {
+@container page (min-width: 48em) {
   .compare {
     grid-template-columns: 1fr 1fr;
   }
@@ -1157,10 +1160,10 @@ section[data-verdict='uncertain'] .evidence {
   transform: rotate(45deg);
 }
 
-/* A phone with very large text: 360 px and letters of 20 px or more. The unit here is the
-   text size set in the browser. What stood side by side goes below each other. */
-@media (max-width: 18em) {
-  body {
+/* A phone with very large text: 360 px and letters of 20 px or more. What stood side by side
+   goes below each other. */
+@container page (max-width: 18em) {
+  #root {
     hyphens: auto;
     hyphenate-limit-chars: 10 4 4;
   }
