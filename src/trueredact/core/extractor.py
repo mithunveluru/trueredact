@@ -790,15 +790,27 @@ class _Layers:
         return next((b for *_, b in reversed(self._open) if b != "Normal"), "Normal")
 
 
-def _shapes(page: pymupdf.Page, place: PaintOrder):
+_PATHS = ("fill-path", "stroke-path")
+
+
+def _is_empty_path(operation) -> bool:
+    """A path without any line, such as `0 0 m f`. Its box has no inside."""
+    return operation[0] in _PATHS and operation[1][0] > operation[1][2]
+
+
+def _shapes(page: pymupdf.Page, operations, place: PaintOrder):
     """Yield every filled path and thick stroke, reduced to the area it paints.
 
     `extended=True` additionally reports clips and transparency groups. Without the
     clips a fill looks like it covers its full rectangle even when only a sliver of
     it is painted elsewhere on the page. Without the groups a see-through highlight
     looks like a solid box.
+
+    The list of drawings leaves out empty paths and does not count them either, so its
+    numbers are looked up among the operations without them.
     """
     layers = _Layers()
+    counted = [i for i, one in enumerate(operations) if not _is_empty_path(one)]
     # The C version: get_drawings turns every point into an object first, which takes
     # longer than all the rest on a page with a map
     for path in page.get_cdrawings(extended=True):
@@ -807,6 +819,7 @@ def _shapes(page: pymupdf.Page, place: PaintOrder):
             continue
         layers.leave(path.get("level", 0))
         items = path.get("items") or []
+        number = counted[path["seqno"]]
         fill, stroke = _rgb(path.get("fill")), _rgb(path.get("color"))
         if fill is not None:
             polygons = [p for p in _polygons(items) if len(p) > 2]
@@ -816,20 +829,24 @@ def _shapes(page: pymupdf.Page, place: PaintOrder):
                 even_odd,
                 fill,
                 path.get("fill_opacity"),
-                place[path["seqno"]],
+                place[number],
                 layers,
             )
         width = float(path.get("width") or 0.0)
         solid = (path.get("dashes") or "").startswith("[]")
         if stroke is not None and solid and width >= _MIN_STROKE:
             cap = int((path.get("lineCap") or (0,))[0])
-            order = place[path["seqno"]] + (fill is not None)
+            if fill is not None:
+                # The same path filled and then stroked, with other things in between
+                number += 1
+                while operations[number][0] != "stroke-path":
+                    number += 1
             yield from _painted(
                 _stroke_polygons(items, width, cap),
                 False,
                 stroke,
                 path.get("stroke_opacity"),
-                order,
+                place[number],
                 layers,
             )
 
@@ -1134,15 +1151,16 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
             )
             images = _images(page, operations, place)
             painted: list[BBox] = [(0.0, 0.0, 0.0, 0.0)] * len(operations)
-            for number, (_, box, *_) in enumerate(operations):
-                painted[place[number]] = box
+            for number, operation in enumerate(operations):
+                if not _is_empty_path(operation):
+                    painted[place[number]] = operation[1]
             for image in images:
                 if image.paint_order is not None:
                     painted[image.paint_order] = image.bbox
             content = PageContent(
                 page_number=page_number,
                 spans=spans,
-                shapes=tuple(_shapes(page, place)),
+                shapes=tuple(_shapes(page, operations, place)),
                 images=tuple(images),
                 redactions=tuple(_redactions(page)),
                 painted=tuple(painted),
