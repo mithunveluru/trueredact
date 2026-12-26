@@ -35,11 +35,12 @@ which names you forgot to cover.
 > **Did you use TrueRedact before 26 December 2026?** That version missed boxes over
 > part of a line. If it told you that nothing was found, check that file again.
 
-> **Known misses, 26 December 2026.** New tests found hidden text that this version calls
-> clean: an old value covered in white with a similar new value typed on top, covers made
-> of many small pictures, dense thin lines or patterns, and text in the same colour as a
-> picture or gradient behind it. We are working on this. Until this note is gone, do not
-> rely on "No hidden text found", and do not rely on the fixed copy for a private file.
+> **Known problems, 26 December 2026.** Do not rely on the fixed copy for a private file yet.
+> A review found copies that were called finished while the hidden name was still in the
+> file: in the original of a scanned page, or in the title when the covered text was
+> "Smith's" or a name split over two lines. Misses in the search for hidden text that we
+> found earlier are repaired, but not measured with new files yet, so do not rely on
+> "No hidden text found" either. This note goes when a new review finds nothing serious.
 
 ## What it cannot do
 
