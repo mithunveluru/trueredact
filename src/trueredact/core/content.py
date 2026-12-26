@@ -8,6 +8,8 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
+from .words import BLOCKS
+
 _TOKEN = re.compile(
     rb"(?P<gap>[\x00\t\n\f\r ]+|%[^\r\n]*)"
     rb"|(?P<hex><[0-9A-Fa-f\x00\t\n\f\r ]*>)"
@@ -136,19 +138,28 @@ def rewrite_strings(described: bytes, change: Callable[[str], str | None]) -> by
             key = described[start:end]
         if kind not in ("string", "hex") or key in _SETTINGS:
             continue
-        new = change(decode_text(string_value(described[start:end])))
-        if new is not None:
-            out += [described[done:start], encode_text(new)]
-            done = end
+        address = key == b"/URI"
+        for text, encode in string_readings(string_value(described[start:end])):
+            new = change(text)
+            if new is not None:
+                if address:
+                    new = new.replace(BLOCKS, "___")
+                out += [described[done:start], b"<", encode(new, address), b">"]
+                done = end
+                break
     return b"".join([*out, described[done:]])
 
 
 _HASH = re.compile(rb"#([0-9A-Fa-f]{2})")
 
 
+def name_bytes(raw: bytes) -> bytes:
+    return _HASH.sub(lambda match: bytes.fromhex(match[1].decode()), raw[1:])
+
+
 def name_value(raw: bytes) -> str:
     """A PDF name as people would read it."""
-    value = _HASH.sub(lambda match: bytes.fromhex(match[1].decode()), raw[1:])
+    value = name_bytes(raw)
     try:
         return value.decode()
     except UnicodeDecodeError:
@@ -202,6 +213,118 @@ def rewrite_properties(data: bytes, change: Callable[[str], str | None]) -> byte
     return b"".join([*out, data[done:]])
 
 
+_PDF_LETTERS = str.maketrans(
+    dict(
+        zip(
+            [*range(0x18, 0x20), *range(0x80, 0x9F), 0xA0],
+            "\u02d8\u02c7\u02c6\u02d9\u02dd\u02db\u02da\u02dc\u2022\u2020\u2021\u2026\u2014"
+            "\u2013\u0192\u2044\u2039\u203a\u2212\u2030\u201e\u201c\u201d\u2018\u2019\u201a"
+            "\u2122\ufb01\ufb02\u0141\u0152\u0160\u0178\u017d\u0131\u0142\u0153\u0161\u017e"
+            "\u20ac",
+            strict=True,
+        )
+    )
+)
+"""Where the PDF way of writing a text without a mark differs from Latin-1."""
+_PDF_BYTES = {ord(letter): byte for byte, letter in _PDF_LETTERS.items()}
+
+_OLD_CODES = (
+    *("cp1252", "cp1250", "iso8859-2", "cp1251", "koi8-r", "cp1253", "cp1254"),
+    *("cp1255", "cp1256", "cp1257", "cp1258", "cp874", "cp932", "euc_jp", "gbk"),
+    *("big5", "euc_kr"),
+)
+"""Programs wrote texts and addresses as their own computer did, and no mark says so."""
+
+_PDF = "pdf"
+_WIDE_CODES = ("utf-16-be", "utf-16-le")
+
+
+def _encoded(text: str, code: str, errors: str, blocks: str = "???") -> bytes:
+    if code == _PDF:
+        return text.translate(_PDF_BYTES).replace(BLOCKS, blocks).encode("latin-1")
+    return text.replace(BLOCKS, blocks).encode(code, errors)
+
+
+Reading = tuple[str, Callable[[str, bool], bytes]]
+"""A text, and how to write a changed one: as hex for a string. True keeps the way it
+was written, which an address needs."""
+
+
+def _unmarked(value: bytes) -> Iterator[tuple[str, str, str]]:
+    """Text, code and error rule for each way to read bytes that are not only ASCII.
+    None of them loses a byte, so the rest of a changed text stays as it was."""
+    yield value.decode("latin-1").translate(_PDF_LETTERS), _PDF, "strict"
+    for code in ("utf-8", *_OLD_CODES):
+        text = value.decode(code, "surrogateescape")
+        if text.encode(code, "surrogateescape") == value:
+            yield text, code, "surrogateescape"
+
+
+def string_readings(value: bytes) -> Iterator[Reading]:
+    """Every way in which programs may have meant a text value."""
+
+    def marked(text: str, address: bool) -> bytes:
+        if address:
+            return _encoded(text, _PDF, "strict").hex().encode()
+        return encode_text(text)[1:-1]
+
+    if value[:2] in (b"\xfe\xff", b"\xff\xfe") or value[:3] == b"\xef\xbb\xbf":
+        yield decode_text(value), lambda text, _: encode_text(text)[1:-1]
+        return
+    yield decode_text(value), marked
+    if not value.isascii():
+        for text, code, errors in _unmarked(value):
+            yield text, _writer(code, errors)
+    if len(value) >= 4:
+        whole = len(value) // 2 * 2
+        for code in _WIDE_CODES:
+            text = value[:whole].decode(code, "surrogatepass")
+            yield text, _writer(code, "surrogatepass", after=value[whole:])
+
+
+def _writer(code: str, errors: str, after: bytes = b"") -> Callable[[str, bool], bytes]:
+    def write(text: str, address: bool) -> bytes:
+        return (_encoded(text, code, errors) + after).hex().encode()
+
+    return write
+
+
+def stream_readings(data: bytes) -> list[tuple[str, Callable[[str], bytes]]]:
+    """The same for a whole stream. Binary data is read as text too, because a name in
+    it is still a name."""
+    if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        try:
+            return [(data.decode("utf-16"), lambda text: text.encode("utf-16"))]
+        except UnicodeDecodeError:
+            pass
+    ways: list[tuple[str, str, str, int, int]] = []
+    size = len(data)
+    try:
+        ways.append((data.decode(), "utf-8", "strict", 0, size))
+    except UnicodeDecodeError:
+        ways.append((data.decode("latin-1"), "latin-1", "strict", 0, size))
+        text = data.decode("utf-8", "surrogateescape")
+        ways.append((text, "utf-8", "surrogateescape", 0, size))
+        if b"\0" not in data:
+            ways += [(*way, 0, size) for way in _unmarked(data)]
+    if b"\0" in data:
+        for start in (0, 1):
+            end = start + (size - start) // 2 * 2
+            for code in _WIDE_CODES:
+                text = data[start:end].decode(code, "surrogatepass")
+                ways.append((text, code, "surrogatepass", start, end))
+
+    def writer(code: str, errors: str, start: int, end: int) -> Callable[[str], bytes]:
+        blocks = BLOCKS if code == "utf-8" and errors == "strict" else "???"
+
+        def write(text: str) -> bytes:
+            return data[:start] + _encoded(text, code, errors, blocks) + data[end:]
+
+        return write
+
+    return [(text, writer(code, errors, a, b)) for text, code, errors, a, b in ways]
+
+
 def decode_text(value: bytes) -> str:
     """A text value as people read it: UTF-16 or UTF-8 if marked so, else bytes."""
     if value[:2] == b"\xfe\xff":
@@ -210,7 +333,7 @@ def decode_text(value: bytes) -> str:
         return value[2:].decode("utf-16-le", "replace")
     if value[:3] == b"\xef\xbb\xbf":
         return value[3:].decode("utf-8", "replace")
-    return value.decode("latin-1")
+    return value.decode("latin-1").translate(_PDF_LETTERS)
 
 
 def encode_text(text: str) -> bytes:

@@ -4,11 +4,13 @@
 object of the new file and looks for the words, and for the glyph codes behind them.
 """
 
+import base64
 import html
 import json
 import re
 import time
 import unicodedata
+from urllib.parse import quote, quote_plus
 
 import pymupdf
 import pytest
@@ -17,8 +19,9 @@ from fixtures import generate_fixtures as fx
 from test_real_producers import REAL
 
 from trueredact.core import fixer
-from trueredact.core.content import rewrite_properties
-from trueredact.core.extractor import painted_glyphs
+from trueredact.core.content import rewrite_properties, stream_readings
+from trueredact.core.extractor import Glyph, painted_glyphs
+from trueredact.core.words import found_in, is_nameless, secrets_in
 from trueredact.session import Session
 
 LIMITS = {"max_pages": 50, "max_bytes": 5_000_000}
@@ -1152,7 +1155,10 @@ def test_a_covered_letter_beside_the_same_readable_one_goes_too():
     assert codes == b"AAAA"
 
 
-def test_a_real_file_without_letter_names_keeps_nothing_under_the_box():
+def test_a_real_file_without_letter_names_keeps_nothing_under_the_box(monkeypatch):
+    """Such a file gets no answer, see `test_words_nobody_can_name...`. Without that
+    rule, taking the letters out has to work all the same."""
+    monkeypatch.setattr(fixer, "is_nameless", lambda text: False)
     doc = pymupdf.open("pdf", (REAL / "chrome-part.pdf").read_bytes())
     for xref in range(1, doc.xref_length()):
         if doc.xref_get_key(xref, "ToUnicode")[0] != "null":
@@ -1633,3 +1639,262 @@ def test_words_in_glyph_codes_on_no_page_go_too(kind):
     assert codes.encode() in data
     fixed = check(data)
     assert search(fixed, codes=[bytes.fromhex(codes[1:-1])]) == []
+
+
+# --------------------------------------------- the same words in raw bytes and in codes
+
+
+def literal(value):
+    """Bytes as a PDF string, with everything unusual as octal numbers."""
+    return (
+        "("
+        + "".join(
+            chr(b) if 32 <= b < 127 and b not in b"()\\" else f"\\{b:03o}"
+            for b in value
+        )
+        + ")"
+    )
+
+
+def held_by(doc, string, stream):
+    """The string in every place of a file that holds one, and a stream."""
+    new = doc.get_new_xref
+    catalog, page = doc.pdf_catalog(), doc[0].xref
+    info, outline, item, root, part, field, layer, spec = (new() for _ in range(8))
+    note, link, action, jump, file = (new() for _ in range(5))
+    doc.update_object(info, f"<</Title{string}/Keywords{string}>>")
+    doc.xref_set_key(-1, "Info", f"{info} 0 R")
+    doc.update_object(outline, f"<</First {item} 0 R/Last {item} 0 R/Count 1>>")
+    doc.update_object(item, f"<</Title{string}/Parent {outline} 0 R/Dest{string}>>")
+    doc.update_object(root, f"<</Type/StructTreeRoot/K {part} 0 R>>")
+    doc.update_object(part, f"<</S/Figure/P {root} 0 R/Alt{string}/E{string}>>")
+    doc.update_object(field, f"<</FT/Tx/T{string}/TU{string}/V{string}/DV{string}>>")
+    doc.update_object(layer, f"<</Type/OCG/Name{string}>>")
+    doc.update_object(file, "<<>>")
+    doc.update_stream(file, b"unrelated")
+    doc.update_object(
+        spec,
+        f"<</Type/Filespec/F{string}/UF{string}/Desc{string}/EF<</F {file} 0 R>>>>",
+    )
+    rect = "/Type/Annot/Border[0 0 0]/Rect"
+    doc.update_object(
+        note,
+        f"<<{rect}[200 5 210 15]/Subtype/Text/F 2/T{string}/Contents{string}/RC{string}>>",
+    )
+    doc.update_object(
+        link, f"<<{rect}[30 5 90 20]/Subtype/Link/A<</S/URI/URI{string}>>/Alt{string}>>"
+    )
+    doc.update_object(
+        action, f"<<{rect}[30 25 90 28]/Subtype/Link/A<</S/Launch/F{string}>>>>"
+    )
+    doc.update_object(
+        jump, f"<<{rect}[95 5 99 20]/Subtype/Link/A<</S/GoTo/D{string}>>>>"
+    )
+    doc.xref_set_key(page, "Annots", f"[{note} 0 R {link} 0 R {action} 0 R {jump} 0 R]")
+    script = add_stream(doc, stream)
+    for key, value in {
+        "Outlines": f"{outline} 0 R",
+        "StructTreeRoot": f"{root} 0 R",
+        "AcroForm": f"<</Fields[{field} 0 R]>>",
+        "OCProperties": f"<</OCGs[{layer} 0 R]/D<</Name{string}>>>>",
+        "PageLabels": f"<</Nums[0<</P{string}>>]>>",
+        "OpenAction": f"<</S/JavaScript/JS {script} 0 R/Next<</S/JavaScript/JS{string}>>>>",
+        "Names": f"<</Dests<</Names[{string}[{page} 0 R/Fit]]>>"
+        f"/EmbeddedFiles<</Names[{string}{spec} 0 R]>>>>",
+    }.items():
+        doc.xref_set_key(catalog, key, value)
+
+
+def punycode_host(name):
+    label = bare_label(name).encode("idna").decode()
+    return f"https://{label}.example.org/x"
+
+
+def bare_label(name):
+    return "".join(name.split()).lower()
+
+
+ACCENTED = ["José Piña", "Łukasz Żak", "Анна Котова", "मीरा कुलकर्णी", "田中 太郎"]
+WRITTEN = {
+    "utf-8": str.encode,
+    "utf-8 in an address": lambda n: f"https://a.org/File%20{n}".encode(),
+    "utf-8 beside latin-1": lambda n: b"caf\xe9 " + n.encode(),
+    "utf-16 without a mark": lambda n: n.encode("utf-16-be"),
+    "utf-16 little end first": lambda n: n.encode("utf-16-le"),
+    "percent": lambda n: f"https://a.org/?q={quote(n)}&p=1".encode(),
+    "percent twice": lambda n: quote(quote(n)).encode(),
+    "form": lambda n: f"https://a.org/?q={quote_plus(n)}&p=1".encode(),
+    "old script": lambda n: "".join(
+        c if c.isascii() else f"%u{ord(c):04X}" for c in n
+    ).encode(),
+    "bytes in a script": lambda n: "".join(f"\\x{b:02x}" for b in n.encode()).encode(),
+    "rich text": lambda n: (
+        "<body><p>" + "".join(f"&#{ord(c)};" for c in n) + "</p></body>"
+    ).encode(),
+    "rich text twice": lambda n: "".join(f"&amp;#x{ord(c):x};" for c in n).encode(),
+    "host": lambda n: punycode_host(n).encode(),
+    "data address": lambda n: (
+        b"data:text/plain;base64," + base64.b64encode(f"About {n} here".encode())
+    ),
+    "mail": lambda n: "".join(
+        c if c.isascii() else "".join(f"={b:02X}" for b in c.encode()) for c in n
+    ).encode(),
+}
+OLD = [
+    ("José Piña", "cp1252"),
+    ("Łukasz Żak", "cp1250"),
+    ("Łukasz Żak", "iso8859-2"),
+    ("Анна Котова", "cp1251"),
+    ("Анна Котова", "koi8-r"),
+    ("田中 太郎", "shift_jis"),
+    ("田中 太郎", "euc_jp"),
+    ("张伟 王小明", "gbk"),
+    ("陳大文 王小明", "big5"),
+    ("김철수 이영희", "euc_kr"),
+    ("Γιάννης Παππάς", "cp1253"),
+    ("İpek Çağlar", "cp1254"),
+    ("דוד כהן", "cp1255"),
+    ("محمد الخطيب", "cp1256"),
+]
+
+
+def goes_everywhere(name, value, *parts):
+    """`parts` are single words in the same way of writing."""
+    doc = hidden_name(name)
+    held_by(doc, literal(value), value)
+    data = doc.tobytes()
+    assert count_of(data, value) >= 20
+    before, answer = fix(data)
+    assert before["verdict"] == "leak"
+    assert answer["ok"], (answer["manual"], answer["reason"])
+    for left in (value, *parts):
+        assert count_of(answer["data"], left) == 0, left
+    after = pymupdf.open("pdf", answer["data"])
+    assert after[0].get_text().strip() == "Kept line"
+    return answer["data"]
+
+
+def count_of(data, value):
+    """How many strings and streams hold these bytes, found without the engine."""
+    doc = pymupdf.open("pdf", data)
+    count = 0
+    for xref in range(1, doc.xref_length()):
+        described = doc.xref_object(xref, compressed=True, ascii=True)
+        count += (
+            value in (doc.xref_stream(xref) or b"") if doc.xref_is_stream(xref) else 0
+        )
+        for hexed, plain in re.findall(
+            r"<([0-9A-Fa-f]+)>|\(((?:\\.|[^\\()])*)\)", described, re.DOTALL
+        ):
+            raw_ = bytes.fromhex(hexed + "0" * (len(hexed) % 2))
+            if not hexed:
+                raw_ = re.sub(
+                    rb"\\([0-7]{3}|.)",
+                    lambda m: bytes([int(m[1], 8)]) if len(m[1]) == 3 else m[1],
+                    plain.encode("latin-1"),
+                    flags=re.DOTALL,
+                )
+            count += value in raw_
+    return count
+
+
+@pytest.mark.parametrize("name", ACCENTED)
+@pytest.mark.parametrize("way", WRITTEN)
+def test_a_name_goes_in_raw_bytes_and_codes(way, name):
+    simple = way.startswith("utf-") or way in ("percent", "old script", "mail")
+    parts = [name.split()[0]] if simple else []
+    code = {
+        "utf-16 without a mark": "utf-16-be",
+        "utf-16 little end first": "utf-16-le",
+    }
+    write = WRITTEN[way] if way in ("old script", "mail") else None
+    if way == "percent":
+        parts = [quote(part).encode() for part in parts]
+    else:
+        parts = [write(p) if write else p.encode(code.get(way, "utf-8")) for p in parts]
+    goes_everywhere(name, WRITTEN[way](name), *parts)
+
+
+@pytest.mark.parametrize(("name", "code"), OLD, ids=[c for _, c in OLD])
+def test_a_name_in_an_old_encoding_goes(name, code):
+    goes_everywhere(name, name.encode(code), *(w.encode(code) for w in name.split()))
+
+
+def test_the_marked_text_of_a_pdf_has_letters_of_its_own():
+    goes_everywhere("Łukasz Żak", b"\x95ukasz")
+
+
+def test_an_address_stays_an_address():
+    fixed = goes_everywhere(
+        "José Piña", "https://example.org/File%20José%20Piña/José Piña?x=1".encode()
+    )
+    link = next(x for x in pymupdf.open("pdf", fixed)[0].get_links() if "uri" in x)
+    assert link["uri"].startswith("https://example.org/File%20")
+    assert link["uri"].endswith("?x=1") and link["uri"].isascii()
+
+
+def without_names(data):
+    doc = pymupdf.open("pdf", data)
+    for xref in range(1, doc.xref_length()):
+        if doc.xref_get_key(xref, "ToUnicode")[0] != "null":
+            doc.xref_set_key(xref, "ToUnicode", "null")
+    return doc.tobytes()
+
+
+def test_words_nobody_can_name_are_no_clean_answer():
+    """The name could be in the title, and nobody could tell."""
+    data = without_names((REAL / "chrome-part.pdf").read_bytes())
+    before, answer = fix(data)
+    leaks = [f["id"] for f in before["findings"] if f["verdict"] == "leak"]
+    assert leaks
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, leaks)
+    assert not answer["checks"]["text_gone"]
+    assert "font" in answer["reason"]
+
+
+@pytest.mark.parametrize(
+    "part",
+    [b"\x01\x80\xff\0~", "żółw idzie ".encode("cp1250"), b"&amp;", b"%25", b"xn--a-"]
+    + [b"base64,QUFB", b"=C3", b"\\303", b"\\u", b"(<<"],
+    ids=repr,
+)
+def test_reading_a_stream_in_every_way_takes_time_with_its_size(part):
+    names = [s for i in range(150) for s in secrets_in(f"Zoltan{i} Żak{i}")]
+
+    def cost(size):
+        data = part * (size // len(part))
+        started = time.process_time()
+        found_in(names, [text for text, _ in stream_readings(data)])
+        return time.process_time() - started
+
+    small = min(cost(50_000) for _ in range(2))
+    assert cost(200_000) < 6 * small + 0.3
+
+
+def test_a_single_sign_without_a_name_is_no_word():
+    """Bullets and logos often have none."""
+    data = raw(
+        f"BT /T3 12 Tf 50 240 Td (A) Tj /helv 12 Tf ( Mary Jones) Tj ET{bar(240)}",
+        narrow(),
+    )
+    check(data)
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        ["A", ("\ufffd", 0), "k", "e", "s"],
+        ["\u0915\u0943", "\ufffd", ("", 0), ("\u0932", 9), "\u0915\u0943\u0930\u094d"],
+    ],
+    ids=["accent", "hindi"],
+)
+def test_pieces_of_a_letter_that_has_a_name_need_none(pieces):
+    """pdf-lib paints the ring of an A on its own, and LibreOffice paints a syllable in
+    several pieces, out of order. Both files can be fixed."""
+    x, glyphs = 50.0, []
+    for piece in pieces:
+        text, width = piece if isinstance(piece, tuple) else (piece, 6)
+        glyphs.append(Glyph(text, (x, 50.0), (x, 40.0, x + width, 52.0), 12.0, ()))
+        x += width + (6 if width == 9 else 0)
+    said = fixer._spelled(glyphs, set(range(len(glyphs))))
+    assert not is_nameless(said)

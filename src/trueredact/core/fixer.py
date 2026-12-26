@@ -27,10 +27,13 @@ from .content import (
     encode_text,
     explicit,
     marked_stretches,
+    name_bytes,
     name_value,
     rename_targets,
     rewrite_properties,
     rewrite_strings,
+    stream_readings,
+    string_readings,
     without_descriptions,
 )
 from .detector import _letter, _patch, detect_page
@@ -59,8 +62,10 @@ from .models import (
     Verdict,
 )
 from .pixels import PagePixels
-from .words import Secret, found_in, hide, matches, secrets_in
+from .words import UNKNOWN, Secret, found_in, hide, is_nameless, matches, secrets_in
 
+_MAX_READINGS = 6
+"""How often one text may be changed, each time in another encoding."""
 _MAX_ROUNDS = 4
 _MAX_PIXELS = 4_000_000
 _SCALE = 1.5
@@ -425,6 +430,7 @@ def _clean_page(
     owner: dict[int, str] = {}
     numbers: set[int] = set()
     looks: list[BBox] = []
+    nameless: dict[str, str] = {}
     for name, finding in findings.items():
         # A finding on a hidden layer already counts the glyphs of all layers
         layered = finding.code == "hidden_layer"
@@ -433,6 +439,9 @@ def _clean_page(
         owner |= dict.fromkeys(named, name)
         wide = _widen(glyphs, set(named))
         numbers |= wide
+        said = _spelled(glyphs, wide)
+        if UNKNOWN in said:
+            nameless[name] = said
         if not _is_copy(name):
             # Nobody could see the letters of a copy, so nothing may look different there
             looks += [glyphs[n].box for n in wide]
@@ -463,7 +472,24 @@ def _clean_page(
     painted = _finish_marks(page, findings, kept)
     objects |= _drop_links(doc, page, findings)
     looks += blank + painted
-    return _Changed(numbers, looks, hidden - numbers, reported, silent, objects)
+    return _Changed(
+        numbers, looks, hidden - numbers, reported, silent, objects, nameless
+    )
+
+
+def _spelled(glyphs: list[Glyph], numbers: set[int]) -> str:
+    """The text of these glyphs as painted. Accents without a name are left out: the
+    letter below them has one. Gaps are no help here, because the pieces of an Indic
+    syllable are painted out of order."""
+    parts: list[str] = []
+    last = -1
+    for number in sorted(numbers):
+        if number != last + 1:
+            parts.append(" ")
+        last = number
+        if glyphs[number].text != UNKNOWN or not _is_accent(glyphs[number]):
+            parts.append(glyphs[number].text)
+    return "".join(parts)
 
 
 @dataclass(slots=True)
@@ -482,6 +508,9 @@ class _Changed:
     """Marked stretches that lost letters."""
     objects: set[int]
     """Links that were removed, and fields and comments that lost their text."""
+    nameless: dict[str, str]
+    """What each finding says as painted, if it has letters without a name. The scan
+    leaves some of those out."""
 
 
 # ----------------------------------------------- the same words behind the letters
@@ -996,7 +1025,10 @@ def _stream(doc: pymupdf.Document, xref: int) -> bytes:
         data = doc.xref_stream(xref)
     filters = doc.xref_get_key(xref, "Filter")[1]
     if errors or data is None or not _FILTERS.issuperset(re.findall(r"/\w+", filters)):
-        raise _Unreadable(f"object {xref} cannot be decoded")
+        raise _Unreadable(
+            "a part of the file cannot be read, so it could still hold the hidden "
+            f"words: object {xref} cannot be decoded"
+        )
     return data
 
 
@@ -1011,17 +1043,20 @@ def _hide_elsewhere(
 ) -> list[Secret]:
     """Look for the words in every value and every readable stream: bookmarks, notes,
     properties, field values, descriptions, names of places. Returns those that were
-    found. With `change` they are replaced by blocks. Attached files are not opened. Of
+    found. With `change` they are replaced by blocks, in one way of reading each text,
+    so it takes another call to see whether other ways have more. Attached files are not opened. Of
     page contents only the marks are read here: MuPDF reads what they paint, and what
     is still painted there is looked for in `_copies`."""
     if not secrets:
         return []
     values: dict[int, bytes] = {}
-    streams: dict[int, tuple[str, str]] = {}
+    streams: dict[int, list[tuple[str, Callable[[str], bytes]]]] = {}
     marked: list[tuple[int, int, bytes]] = []
     """Stream, page it is the content of or 0, and the content."""
     texts: list[str] = []
     names: set[bytes] = set()
+    wordy: list[int] = []
+    no_words: set[int] = set()
 
     def collect(text: str) -> None:
         texts.append(text)
@@ -1044,26 +1079,33 @@ def _hide_elsewhere(
             rewrite_strings(raw, collect)
             if len(texts) > count:
                 values[xref] = raw
+        no_words.update(map(int, _NO_WORDS.findall(described)))
         if xref in contents or not doc.xref_is_stream(xref):
             continue
         if _may_hold_words(described):
-            streams[xref] = _decoded(_stream(doc, xref))
-            texts.append(streams[xref][1])
+            wordy.append(xref)
         elif re.search(r"/Subtype/Form|/PatternType", described):
             collect_marks(xref, 0, _stream(doc, xref))
+    for xref in wordy:
+        if xref not in no_words:
+            streams[xref] = stream_readings(_stream(doc, xref))
+            texts += [text for text, _ in streams[xref]]
     places = _places_by_name(doc)
     targets = [name_value(b"/" + name) for name in places]
+    spelled = [_spellings(b"/" + name) for name in places]
     # Other names belong to the machinery of the file. Only one that holds all the
     # words, written with their spaces, was given by a person
     others = [
         value
         for raw in names
-        if (value := name_value(raw)) not in targets and re.search(r"[\s_-]", value)
+        if name_value(raw) not in targets
+        for value in _spellings(raw)
+        if re.search(r"[\s_-]", value)
     ]
     found = list(
         dict.fromkeys(
             [
-                *found_in(secrets, [*texts, *targets]),
+                *found_in(secrets, [*texts, *(t for ways in spelled for t in ways)]),
                 *found_in([s for s in secrets if not s.single], others),
             ]
         )
@@ -1078,7 +1120,7 @@ def _hide_elsewhere(
     renamed = {
         target: b"/Removed%d" % number
         for number, target in enumerate(targets)
-        if hide(found, target) is not None
+        if found_in(found, spelled[number])
     }
     for xref, raw in values.items():
         clean = rewrite_strings(raw, new_text)
@@ -1092,14 +1134,12 @@ def _hide_elsewhere(
     for old, target in zip(places, targets, strict=True):
         if target in renamed:
             _rename_place(doc, old, renamed[target])
-    for xref, (code, text) in streams.items():
-        if code == "latin-1" and text in dirty:
-            # Its length may matter, and blocks cannot be written in it
-            clean_text = hide(found, text, "???")
-        else:
+    for xref, readings in streams.items():
+        for text, encode in readings:
             clean_text = new_text(text)
-        if clean_text is not None:
-            doc.update_stream(xref, clean_text.encode(code))
+            if clean_text is not None:
+                doc.update_stream(xref, encode(clean_text))
+                break
     for xref, owner, data in marked:
         clean = rewrite_properties(data, new_text)
         if clean != data:
@@ -1109,7 +1149,13 @@ def _hide_elsewhere(
     return found
 
 
+_NO_WORDS = re.compile(r"/(?:FontFile[23]?|ICCBased|DestOutputProfile) ?(\d+) 0 R")
+"""Font programs and colour profiles, which can be megabytes of numbers."""
 _NAME = re.compile(rb"(?<!/BaseFont)(?<!/FontName)(?<!/FontFamily)/[^\s/()<>\[\]{}%]+")
+
+
+def _spellings(name: bytes) -> list[str]:
+    return [name_value(name), *(t for t, _ in string_readings(name_bytes(name)))]
 
 
 def _named_places(doc: pymupdf.Document):
@@ -1135,17 +1181,6 @@ def _rename_place(doc: pymupdf.Document, old: bytes, new: bytes) -> None:
     name = old.decode("utf-8", "surrogateescape")
     _mupdf.pdf_dict_puts(places, new[1:].decode(), _mupdf.pdf_dict_gets(places, name))
     _mupdf.pdf_dict_dels(places, name)
-
-
-def _decoded(stream: bytes) -> tuple[str, str]:
-    """How a stream is written, and its text. Every stream can be read as latin-1."""
-    marked = stream[:2] in (b"\xfe\xff", b"\xff\xfe")
-    for code in ("utf-16", "utf-8") if marked else ("utf-8",):
-        try:
-            return code, stream.decode(code)
-        except UnicodeDecodeError:
-            continue
-    return "latin-1", stream.decode("latin-1")
 
 
 def _may_hold_words(described: str) -> bool:
@@ -1181,7 +1216,7 @@ def _unpainted(data: bytes, secrets: list[Secret]) -> set[int]:
         if not drawings and not pages:
             return set()
         if len(drawings) + len(pages) > _MAX_DRAWINGS:
-            raise _Unreadable("the file has too many drawings to look at each")
+            raise _Unreadable("the file has too many drawings to look at each of them")
         known = set(found_in(secrets, [_painted_text(page) for page in doc]))
         wanted = [secret for secret in secrets if secret not in known]
         found = set()
@@ -1285,6 +1320,7 @@ class _Job:
     damaged: set[int]
     seen: set[Secret] = field(default_factory=set)
     copies: list[_Copy] = field(default_factory=list)
+    nameless: dict[str, str] = field(default_factory=dict)
 
     def look_around(self) -> None:
         """Which of the words can a reader still see, and where are the others?"""
@@ -1305,7 +1341,21 @@ class _Job:
             for secret in _said(finding):
                 if secret not in self.seen:
                     secrets[secret].append(name)
+            for secret in secrets_in(self.nameless.get(name, "")):
+                if UNKNOWN in secret.letters and name not in secrets[secret]:
+                    secrets[secret].append(name)
         return secrets
+
+    def check_names(self, todo: dict[str, Finding]) -> None:
+        """Without the names of the letters nobody can look for the words in titles,
+        so nobody can say that they are gone."""
+        said = [span.text for f in todo.values() for span in f.covered]
+        said += [self.nameless.get(name, "") for name in todo]
+        if any(map(is_nameless, said)):
+            raise _Unreadable(
+                "a font in the file does not name its letters, so nobody can look for "
+                "the hidden words in the title and other places"
+            )
 
     def on_pages(self, todo: dict[str, Finding]) -> dict[int, dict[str, Finding]]:
         """What to remove from each page, copies nobody can see included."""
@@ -1360,8 +1410,11 @@ def _write(
                 failed |= _owners(problem.ids or findings)
             except Exception:  # noqa: BLE001 - any failure means: not this way
                 failed |= _owners(findings)
+            else:
+                job.nameless |= changed[number].nameless
         if failed:
             raise _CannotFix(failed)
+        job.check_names(todo)
         _forget_structure(
             doc,
             {doc.page_xref(n): change.silent for n, change in changed.items()},
@@ -1369,7 +1422,10 @@ def _write(
         )
         _forget_previews(doc, changed)
         contents |= _contents(doc)
-        _hide_elsewhere(doc, list(job.secrets(todo)), contents, change=True)
+        secrets = list(job.secrets(todo))
+        for _ in range(_MAX_READINGS):
+            if not _hide_elsewhere(doc, secrets, contents, change=True):
+                break
         return doc.tobytes(**_SAVE), changed
     finally:
         doc.close()
@@ -1512,7 +1568,7 @@ def make_fixed_copy(
         except _CannotFix as problem:
             manual |= {name: wanted[name] for name in problem.ids or todo}
         except _Unreadable as problem:
-            reason = f"a part of the file cannot be read, so it could still hold the hidden words: {problem}"
+            reason = str(problem)
             break
         except Exception as problem:  # noqa: BLE001 - nobody could check the new file
             reason = f"the new file could not be checked: {type(problem).__name__}"

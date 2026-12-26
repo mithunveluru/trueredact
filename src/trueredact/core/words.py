@@ -6,6 +6,8 @@ So both sides are brought into one plain form first. Every match is then taken b
 its place in the text as it was, because only that place may be changed.
 """
 
+import base64
+import binascii
 import html
 import re
 import unicodedata
@@ -26,7 +28,7 @@ _LONG = 6
 """Letters a word needs before finding it in raw data means anything. In a colour
 profile of some megabytes every word of three letters turns up by chance."""
 
-_SPACES = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\u2028\u2029\u3000"
+_SPACES = "+\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\u2028\u2029\u3000"
 _HYPHENS = "-\u058a\u05be\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fb\uff65"
 _APOSTROPHES = "'`\u02b9\u02bb\u02bc\u02bd\u02c8\u2018\u2019\u201a\u201b\u2032\u2035"
 _UNSEEN = "\u00ad\u061c\u115f\u1160\u180e\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff"
@@ -41,18 +43,31 @@ _LOOSE_MARKS = [
     *range(0x2066, 0x206A),
     *range(0xFE00, 0xFE10),
 ]
-_DROPPED = dict.fromkeys(
+_PRIVATE = dict.fromkeys(range(0xE000, 0xF900), UNKNOWN)
+"""Numbers without a meaning, which some fonts use as names of letters."""
+_DROPPED: dict[int, str | None] = dict.fromkeys(
     [*map(ord, _SPACES + _HYPHENS + _APOSTROPHES + _UNSEEN + "_"), *_LOOSE_MARKS]
 )
 
+_FOLD = _DROPPED | _PRIVATE
 _GAPS = frozenset(map(chr, _DROPPED))
+_ANY_GAP = re.compile("[" + re.escape("".join(_GAPS)) + "]+")
+_NAMELESS = re.compile("[\ue000-\uf8ff]")
 
 _ESCAPE = re.compile(
-    r"&(?:#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z][a-z0-9]{1,30});"
-    r"|(?:%[0-9a-f]{2})+|(?:#[0-9a-f]{2})+"
-    r"|(?:\\u[0-9a-f]{4})+|\\u\{[0-9a-f]{1,6}\}|\\x[0-9a-f]{2}|\\[0-3]?[0-7]{1,2}|\\.",
+    r"&(?:amp;)*(?:#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z][a-z0-9]{1,30});"
+    r"|(?:%(?:25)*[0-9a-f]{2})+|(?:%(?:25)*u[0-9a-f]{4})+|(?:#[0-9a-f]{2})+"
+    r"|(?:\\u[0-9a-f]{4})+|\\u\{[0-9a-f]{1,6}\}"
+    r"|(?:\\x[0-9a-f]{2})+|(?:\\[0-3][0-7]{2})+|\\[0-7]{1,2}|\\."
+    r"|xn--[a-z0-9-]{1,59}|(?-i:(?:=[C-F][0-9A-F](?:=[89AB][0-9A-F])+)+)"
+    r"|(?<=base64,)[a-z0-9+/_-]{4,}={0,2}",
     re.IGNORECASE | re.DOTALL,
 )
+"""XML, addresses (also coded twice), PDF names, scripts, names of internet hosts, mail,
+and data inside an address."""
+
+_MAY_ESCAPE = re.compile(r"[&%#\\=]|[Xx][Nn]--|[Bb][Aa][Ss][Ee]64,")
+_CONTROL = re.compile(r"[\x00-\x08\x0e-\x1b]")
 _TAG = re.compile(r"<[^<>]*>")
 _ATTRIBUTE = re.compile(r"([\w:.-]+)\s*=\s*(\"[^\"]*\"|'[^']*')")
 _DATE = re.compile(r"\d{4}-\d\d-\d\dT[\d:.+Z-]+|D:\d{8,14}")
@@ -65,7 +80,11 @@ _COMMANDS = re.compile(
 
 def _plain(text: str) -> str:
     folded = unicodedata.normalize("NFKD", text).casefold()
-    return unicodedata.normalize("NFKD", folded).translate(_DROPPED)
+    folded = unicodedata.normalize("NFKD", folded)
+    if folded.isascii():
+        return folded.translate(_FOLD)
+    # The same as `translate`, which is slow for anything but ASCII
+    return _NAMELESS.sub(UNKNOWN, _ANY_GAP.sub("", folded))
 
 
 def _is_letter(char: str) -> bool:
@@ -90,6 +109,7 @@ class Secret:
 def secrets_in(text: str) -> list[Secret]:
     """The whole text and each of its words. Very short ones are left out, because
     they would match everywhere."""
+    text = text.translate(_PRIVATE)
     words = _words(text)
     found = dict.fromkeys(words)
     whole = text.strip("".join({c for c in text if not _is_letter(c)}))
@@ -97,15 +117,30 @@ def secrets_in(text: str) -> list[Secret]:
     pieces += [(word, True) for word in found]
     secrets: dict[str, Secret] = {}
     for piece, single in pieces:
-        weight = sum(
-            2 if ord(c) >= 0x2E80 else _is_letter(c)
-            for c in unicodedata.normalize("NFC", piece)
-            if ord(c) not in _DROPPED and c != UNKNOWN
-        )
         letters = _plain(piece)
-        if weight >= _MIN_WEIGHT and letters:
+        if _weight(piece) >= _MIN_WEIGHT and letters:
             secrets.setdefault(letters, Secret(letters, single))
     return list(secrets.values())
+
+
+def is_nameless(text: str) -> bool:
+    """Is there a word that nobody can look for, because too few of its letters have a
+    name? A single sign without one is no word. Bullets and logos often are like that."""
+    for word in _words(text.translate(_PRIVATE)):
+        unknown = word.count(UNKNOWN)
+        known = _weight(word)
+        could_be_long = unknown and known + 2 * unknown >= _MIN_WEIGHT
+        if could_be_long and (known < _MIN_WEIGHT or unknown > known):
+            return True
+    return False
+
+
+def _weight(piece: str) -> int:
+    return sum(
+        2 if ord(c) >= 0x2E80 else _is_letter(c)
+        for c in unicodedata.normalize("NFC", piece)
+        if ord(c) not in _DROPPED and c != UNKNOWN
+    )
 
 
 def _words(text: str) -> list[str]:
@@ -123,27 +158,53 @@ def _words(text: str) -> list[str]:
     return words
 
 
+def _as_utf8(raw: bytes) -> str:
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
 def _decoded(match: re.Match[str]) -> str:
+    """What a code stands for."""
     code = match[0]
+    if code[0] not in "&%#\\":
+        return _decoded_run(code)
     if code[0] == "&":
-        return html.unescape(code)
+        return html.unescape("&" + re.sub(r"(?:amp;)+(?=.)", "", code[1:]))
+    if code[0] == "%" and "u" in code.lower():
+        digits = "".join(re.findall(r"u([0-9a-f]{4})", code, re.IGNORECASE))
+        return bytes.fromhex(digits).decode("utf-16-be", "replace")
     if code[0] in "%#":
-        raw = bytes.fromhex(code.replace(code[0], ""))
-        try:
-            return raw.decode()
-        except UnicodeDecodeError:
-            return raw.decode("latin-1")
+        parts = code[1:].split(code[0])
+        return _as_utf8(bytes.fromhex("".join(part[-2:] for part in parts)))
     if code[1] in "uU" and len(code) > 2:
         if code[2] == "{":
             number = int(code[3:-1], 16)
             return chr(number) if number <= 0x10FFFF else " "
         raw = bytes.fromhex(re.sub(r"\\u", "", code, flags=re.IGNORECASE))
         return raw.decode("utf-16-be", "replace")
-    if code[1] in "xX" and len(code) == 4:
-        return bytes.fromhex(code[2:]).decode("latin-1")
-    if code[1].isdigit() and code[1] < "8":
-        return chr(int(code[1:], 8))
+    if code[1] in "xX" and len(code) >= 4:
+        return _as_utf8(bytes.fromhex(re.sub(r"\\x", "", code, flags=re.IGNORECASE)))
+    if code[1] in "01234567":
+        return _as_utf8(bytes(int(part, 8) for part in code[1:].split("\\")))
     return " " if code[1] in "nrtbfv" else code[1:]
+
+
+def _decoded_run(code: str) -> str:
+    if code[0] == "=":
+        return _as_utf8(bytes.fromhex(code.replace("=", "")))
+    if code[:4].lower() == "xn--":
+        try:
+            return code[4:].encode("ascii").decode("punycode")
+        except (UnicodeError, ValueError):
+            return code
+    letters = code.rstrip("=").replace("-", "+").replace("_", "/")
+    try:
+        text = _as_utf8(base64.b64decode(letters + "=" * (-len(letters) % 4)))
+    except binascii.Error:
+        return code
+    return " " if _CONTROL.search(text) else text  # a picture
 
 
 class _Reading:
@@ -268,7 +329,7 @@ class _Reading:
 
 def _readings(text: str) -> Iterator[_Reading]:
     yield _Reading(text)
-    codes = _ESCAPE.search(text) is not None
+    codes = _MAY_ESCAPE.search(text) is not None and _ESCAPE.search(text) is not None
     if codes:
         yield _Reading(text, codes=True)
     if _is_markup(text):
@@ -335,9 +396,7 @@ def matches(
                 if number not in fixed:
                     text = texts[number]
                     fixed[number] = _machinery(text)
-                    raw[number] = "begincmap" in text or bool(
-                        re.search(r"[\x00-\x08\x0e-\x1b]", text)
-                    )
+                    raw[number] = "begincmap" in text or bool(_CONTROL.search(text))
                 if raw[number] and len(secret.letters) < _LONG:
                     continue
                 if any(_overlaps(fixed[number], span) for span in spans):
@@ -351,7 +410,9 @@ def _possible(secrets: list[Secret], everything: str) -> list[Secret]:
     each of them up in a long text takes longer."""
     if len(secrets) < 100:
         return secrets
-    runs = {everything[i : i + 5] for i in range(len(everything) - 4)}
+    wanted = {s.letters[i : i + 5] for s in secrets for i in range(len(s.letters) - 4)}
+    ends = range(5, len(everything) + 1)
+    runs = {run for end in ends if (run := everything[end - 5 : end]) in wanted}
     return [
         secret
         for secret in secrets
@@ -375,7 +436,7 @@ def _spelled_out(
     """
     by_letter: dict[str, list[tuple[Secret, str]]] = {}
     for secret in secrets:
-        if secret.single and UNKNOWN in secret.letters:
+        if UNKNOWN in secret.letters:
             known = secret.letters.replace(UNKNOWN, "")
             starts = "" if secret.letters[0] == UNKNOWN else known[0]
             by_letter.setdefault(starts, []).append((secret, known))
