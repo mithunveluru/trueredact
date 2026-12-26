@@ -358,6 +358,18 @@ def shows_below(page: pymupdf.Page, areas: list[BBox]) -> tuple[bool, bool]:
     return left, device.repeated
 
 
+def showing_below(page: pymupdf.Page, areas: list[BBox]) -> list[BBox]:
+    """The areas where a picture has something to see under another picture, like a scan
+    with a black picture on top."""
+    painted = _painted(page, areas).found
+    below = []
+    for area in areas:
+        here = [(image, matrix) for image, matrix, at in painted if area in at]
+        if any(not _is_even(image, matrix, area) for image, matrix in here[:-1]):
+            below.append(area)
+    return below
+
+
 def _is_even(image, matrix: tuple[float, ...], area: BBox) -> bool:
     """Is this part of the picture all of one colour?"""
     a, b, c, d, e, f = matrix

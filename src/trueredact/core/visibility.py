@@ -102,6 +102,32 @@ def _both(*masks: bytes) -> int:
     return joined
 
 
+class _Shapes(_mupdf.FzDevice2):
+    """Paints all letters in black, those nobody is meant to see included."""
+
+    def __init__(self, paper) -> None:
+        super().__init__()
+        self.use_virtual_fill_text()
+        self.use_virtual_stroke_text()
+        self.use_virtual_ignore_text()
+        self._paper = paper
+        self._how = _mupdf.FzColorParams()
+
+    def _paint(self, text, ctm) -> None:
+        _mupdf.ll_fz_fill_text(
+            self._paper.m_internal, text, ctm, None, (), 1.0, self._how.internal()
+        )
+
+    def fill_text(self, ctx, text, ctm, *_) -> None:
+        self._paint(text, ctm)
+
+    def stroke_text(self, ctx, text, stroke, ctm, *_) -> None:
+        self._paint(text, ctm)
+
+    def ignore_text(self, ctx, text, ctm) -> None:
+        self._paint(text, ctm)
+
+
 _Lines = list[tuple[list[int], BBox]]
 """Numbers of boxes that follow each other, and the area of all of them."""
 
@@ -236,6 +262,25 @@ class Visibility:
             _mupdf.fz_empty_store()
         where = (pixels.x0, pixels.y0, pixels.x1, pixels.y1)
         return change, pymupdf.Pixmap("raw", only).samples, where
+
+    def shapes(self, scale: float) -> pymupdf.Pixmap:
+        """The shapes of all letters on the page, whatever hides them."""
+        area = _mupdf.FzRect(*(value * scale for value in self._size))
+        pixels = _mupdf.fz_round_rect(area)
+        paper = _mupdf.fz_new_pixmap_with_bbox(
+            _mupdf.FzColorspace(), pixels, _mupdf.FzSeparations(), 1
+        )
+        matrix = _mupdf.FzMatrix(*(self._turn * pymupdf.Matrix(scale, scale)))
+        with self._lock:
+            _mupdf.fz_clear_pixmap(paper)
+            device = _mupdf.fz_new_draw_device(_mupdf.FzMatrix(), paper)
+            shapes = _Shapes(device)
+            _mupdf.fz_run_display_list(
+                self._paint, shapes, matrix, _mupdf.FzRect(pixels), _mupdf.FzCookie()
+            )
+            _mupdf.fz_close_device(shapes)
+            _mupdf.fz_close_device(device)
+        return pymupdf.Pixmap("raw", paper)
 
     def enlarged(self, box: BBox) -> list[bytes]:
         """The rows of pixels in a very small box, in grey, drawn large."""

@@ -40,6 +40,7 @@ from .content import (
 )
 from .detector import (
     _HALF_LOST,
+    UNLIKE,
     _invisible,
     _letter,
     _patch,
@@ -66,17 +67,27 @@ from .extractor import (
 from .geometry import BBox, intersect, union
 from .leftovers import holding, left_in
 from .models import (
+    ALIKE,
     Char,
     CoveredSpan,
     Finding,
     ImageBox,
     PageContent,
+    Pixels,
     ShapeObject,
     TextSpan,
     Verdict,
 )
 from .order import PaintOrder
-from .pictures import Blanked, Used, forget, old_left, replaced, shows_below
+from .pictures import (
+    Blanked,
+    Used,
+    forget,
+    old_left,
+    replaced,
+    showing_below,
+    shows_below,
+)
 from .pixels import PagePixels
 from .words import (
     UNKNOWN,
@@ -512,6 +523,16 @@ def _clean_page(
         for finding in findings.values()
         for area in _hidden_picture_areas(finding, pictures)
     ]
+    stacked = showing_below(
+        page,
+        [
+            area
+            for finding in findings.values()
+            if finding.shape is None and finding.code in ("covered", "image_over")
+            for area in _below_picture(finding, pictures)
+        ],
+    )
+    blank += stacked
     original = Used(doc).by(page) if blank else None
     owner: dict[int, str] = {}
     numbers: set[int] = set()
@@ -553,7 +574,7 @@ def _clean_page(
     old = Blanked()
     if original:
         before = Used(doc).by(page)
-        page = _blank_pictures(doc, page, blank)
+        page = _blank_pictures(doc, page, blank, stacked)
         old = replaced(doc, original, before, Used(doc).by(page))
     painted = _finish_marks(page, findings, kept)
     objects |= _drop_links(doc, page, findings)
@@ -894,6 +915,25 @@ def _drop_links(
 # ----------------------------------------------------------- pictures under a cover
 
 
+def _below_picture(finding: Finding, pictures: list[ImageBox]) -> list[BBox]:
+    """The letters that a picture hides, with a margin that stays under the picture."""
+    areas = []
+    for x0, y0, x1, y1 in (c.bbox for c in finding.covered):
+        wide, high = (y1 - y0) / 3, (y1 - y0) / 4
+        over = [p.bbox for p in pictures if coverage((x0, y0, x1, y1), p.bbox) > 0.9]
+        if len(over) > 1:
+            a, b, c, d = over[-1]
+            areas.append(
+                (
+                    max(x0 - wide, a),
+                    max(y0 - high, b),
+                    min(x1 + wide, c),
+                    min(y1 + high, d),
+                )
+            )
+    return areas
+
+
 def _hidden_picture_areas(finding: Finding, pictures: list[ImageBox]) -> list[BBox]:
     """Where a picture below the cover may show the same words, as every scan does."""
     shape = finding.shape
@@ -926,15 +966,25 @@ def _hidden_picture_areas(finding: Finding, pictures: list[ImageBox]) -> list[BB
 
 
 def _blank_pictures(
-    doc: pymupdf.Document, page: pymupdf.Page, areas: list[BBox]
+    doc: pymupdf.Document, page: pymupdf.Page, areas: list[BBox], stacked: list[BBox]
 ) -> pymupdf.Page:
-    """Blank the pixels of all pictures in these areas, and nothing else."""
+    """Blank the pixels of all pictures in these areas, and nothing else. Where one of
+    them is the cover, in the `stacked` areas, it loses its pixels too, so the place gets
+    the colour that most of it had."""
+    colours = {
+        area: page.get_pixmap(
+            clip=pymupdf.Rect(area) * page.rotation_matrix, alpha=False
+        ).color_topusage()[1]
+        for area in stacked
+    }
     others = [a.xref for a in page.annots(types=[pymupdf.PDF_ANNOT_REDACT])]
     for xref in others:
         doc.xref_set_key(xref, "Subtype", "/Square")  # MuPDF carries out every mark
     page = doc.reload_page(page)
     for area in areas:
-        page.add_redact_annot(pymupdf.Rect(area), fill=False, cross_out=False)
+        colour = colours.get(area)
+        fill = [value / 255 for value in colour] if colour else False
+        page.add_redact_annot(pymupdf.Rect(area), fill=fill, cross_out=False)
     page.apply_redactions(
         images=_mupdf.PDF_REDACT_IMAGE_PIXELS,
         graphics=_mupdf.PDF_REDACT_LINE_ART_NONE,
@@ -1803,6 +1853,62 @@ def _left_below(page: pymupdf.Page, findings: list[Finding]) -> set[int]:
     return left
 
 
+def _left_beside(
+    content: PageContent, findings: list[Finding], now: list[Finding]
+) -> set[int]:
+    """Numbers of the letters beside a removed name, on its line, that a picture does not
+    show. A scan does show them. The first look at the file may have been unsure about
+    them, or silent, but here they are taken for a rest of the name. `now` is what is
+    found in the new file."""
+    pixels = content.pixels
+    pictures = [i.bbox for i in content.images if not i.gradient]
+    if pixels is None or not pictures:
+        return set()
+    unsure = {
+        n for f in now if f.code == "image_over" for c in f.covered for n in c.glyphs
+    }
+    lines: dict[int, list[Char]] = defaultdict(list)
+    for span in content.spans:
+        for char in span.chars:
+            if char.text[0].isalnum():
+                lines[char.line].append(char)
+    places = _Bands((c.bbox, c.bbox) for f in findings for c in f.covered)
+    left: set[int] = set()
+    for line in lines.values():
+        line.sort(key=lambda char: char.order)
+        words: list[list[Char]] = []
+        for char in line:
+            if not words or char.space_before:
+                words.append([])
+            words[-1].append(char)
+        for word in words:
+            box = union(char.bbox for char in word)
+            high = box[3] - box[1]
+            near = (box[0] - high, box[1] + 0.3 * high, box[2] + high, box[3])
+            beside = [x for x in places.at(box[1]) if intersect(near, x)]
+            letters = {n for char in word for n in char.glyphs}
+            if not beside:
+                continue
+            if letters & unsure or (
+                any(
+                    coverage(box, picture) > 0.9 and coverage(place, picture) > 0.9
+                    for picture in pictures
+                    for place in beside
+                )
+                and not _is_seen(word, box, pixels)
+            ):
+                left |= letters
+    return left
+
+
+def _is_seen(word: list[Char], box: BBox, pixels: Pixels) -> bool:
+    like = pixels.likeness(box)
+    if like is not None and like >= ALIKE:
+        return True
+    marks = [pixels.has_strokes(char.bbox) for char in word]
+    return 2 * marks.count(False) < len(marks) and (like is None or like >= UNLIKE)
+
+
 def _same_picture(
     before: pymupdf.Page, after: pymupdf.Page, allowed: list[BBox]
 ) -> bool:
@@ -2123,7 +2229,8 @@ def _attempt(
                 failed |= set(todo)
                 continue
             marks_left = marks_left or bool(content.redactions)
-            for finding in detect_page(content):
+            found_now = detect_page(content)
+            for finding in found_now:
                 if finding.verdict is Verdict.FAKE_REDACTION:
                     copy.leak_left = True
                     if not all(span.text in known for span in finding.covered):
@@ -2144,6 +2251,8 @@ def _attempt(
                 ):
                     failed |= here
                 if _left_below(after[number], fixed) - reported[number]:
+                    failed |= here
+                if _left_beside(content, fixed, found_now):
                     failed |= here
                 if change.blank:
                     still_there, repeated = shows_below(after[number], change.blank)

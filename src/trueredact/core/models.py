@@ -25,6 +25,12 @@ Color = tuple[float, float, float]
 # CropBox-relative page space.
 
 
+ALIKE = 0.5
+"""`Pixels.likeness` from which a word surely is the one the page shows. The same type
+gives 0.6 to 1, another type in the scan than in the recognised words about 0.3 to 0.7,
+and a word under a box, a photo or a pattern stays below 0.3."""
+
+
 class Pixels(Protocol):
     """What the detector may ask about the rendered page. See core/pixels.py."""
 
@@ -55,6 +61,11 @@ class Pixels(Protocol):
     def veiled(self, boxes: list[BBox]) -> list[bool]: ...
 
     def only_lines(self, box: BBox) -> bool: ...
+
+    def has_strokes(self, box: BBox) -> bool | None: ...
+
+    def likeness(self, box: BBox, enough: float = ALIKE) -> float | None: ...
+    def texture(self, box: BBox) -> tuple[float, float, float] | None: ...
 
     def release(self) -> None: ...
 

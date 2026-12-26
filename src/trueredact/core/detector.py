@@ -23,10 +23,13 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import groupby, pairwise
 from math import dist, inf
+from statistics import median
 
 from .geometry import BBox, Grid, Point, area, coverage, intersect, union
 from .models import (
+    ALIKE,
     CUTS_ONLY,
     TOO_MUCH,
     Char,
@@ -34,6 +37,7 @@ from .models import (
     CoveredSpan,
     Finding,
     PageContent,
+    Pixels,
     ShapeObject,
     TextSpan,
     Verdict,
@@ -100,6 +104,17 @@ half on nobody can say."""
 _SOME_LOST = 0.12
 """The same for a letter with another one painted across it. The ink of the later letter
 does show, so little is left to notice that the earlier one does not."""
+
+_LEAST, _MOST = 0.35, 2.1
+"""How far the look of a recognised word may be from the usual one of its page. On some
+sixty scans, tilted and dusty ones too, all shown words were between 0.4 and 1.9."""
+
+_FEW_WORDS = 8
+"""With fewer words nobody knows what is usual."""
+
+_LIKE, _FEW_ALIKE, UNLIKE = 0.4, 0.7, 0.25
+"""How much the page has to look like a word to show it, the same for one or two
+letters, and what is surely another picture. See `models.ALIKE`."""
 
 _SMALLEST = 1.2
 """Points. A line whose letters are drawn lower than this, or on average narrower than
@@ -222,6 +237,8 @@ class _Letter:
     """No rule found out what hides it, but it changes nothing on the drawn page."""
     pale: bool = False
     """Pale print under a marker that leaves a trace on the page, so never a sure leak."""
+    short: bool = False
+    """One of the only two letters of a word that a scan does not show."""
     twins: list["_Letter"] = field(default_factory=list)
 
     @property
@@ -785,6 +802,7 @@ class _Page:
         if not self.images:
             return
         pixels = self.page.pixels
+        below: set[int] = set()
         for letter in self.letters:
             if letter.state:
                 continue
@@ -828,6 +846,151 @@ class _Page:
                 letter.state = _PICTURE
             if letter.state:
                 letter.share = 1.0
+            if (over or under) and (letter.state or _invisible(span)):
+                below.add(id(letter))
+        if below and pixels:
+            self._judge_words(below, pixels)
+
+    def _judge_words(self, below: set[int], pixels: Pixels) -> None:
+        """Something to see at the spot of a letter is no proof that it is the letter.
+        `below` are the letters a picture may show or hide."""
+        shown: list[list[_Letter]] = []
+        for word in self.words:
+            letters = [x for x in word if id(x) in below and x.char.text[0].isalnum()]
+            flat = sum(x.state == _FLAT_PICTURE for x in letters)
+            if letters and not flat and self._is_whole(letters, pixels):
+                shown.append(letters)
+                continue
+            self.spend(20 * len(letters))
+            strokes = {
+                id(x): x.state != _FLAT_PICTURE
+                and pixels.has_strokes(_patch(x)) is not False
+                for x in letters
+            }
+            plain = [x for x in letters if not strokes[id(x)]]
+            if not letters:
+                continue
+            most = 2 * len(plain) > len(letters) and (flat > 1 or len(plain) > 2)
+            if (most or flat > 2) and self._is_whole(letters, pixels):
+                # Thin letters such as i and l fill their own boxes and so look flat
+                clear = pixels.shows_through(union(x.char.bbox for x in letters))
+                for x in letters:
+                    x.state = "" if clear or _invisible(x.span) else _PICTURE
+                continue
+            for bare, run in groupby(letters, key=lambda x: not strokes[id(x)]):
+                part = list(run)
+                if bare:
+                    blank = sum(x.state == _FLAT_PICTURE for x in part)
+                    hidden = most or blank > 2
+                else:
+                    seen = not _invisible(part[0].span)
+                    hidden = (most or (seen and flat > 0)) and not self._is_shown(
+                        part, pixels
+                    )
+                if hidden:
+                    for x in part:
+                        x.state, x.share = _FLAT_PICTURE, 1.0
+            if all(x.state == _FLAT_PICTURE for x in letters):
+                for x in word:
+                    # A comma behind the name may well be there to see
+                    if id(x) in below and pixels.has_strokes(_patch(x)) is False:
+                        x.state, x.share = _FLAT_PICTURE, 1.0
+                for x in letters if len(letters) == 2 else ():
+                    x.short = True
+            else:
+                shown.append(letters)
+        self._check_recognised(shown, pixels)
+        self._spread_along_lines(below, pixels)
+
+    def _is_whole(self, letters: list[_Letter], pixels: Pixels) -> bool:
+        self.spend(200)
+        like = pixels.likeness(union(x.char.bbox for x in letters))
+        return like is not None and like >= ALIKE
+
+    def _is_shown(self, letters: list[_Letter], pixels: Pixels) -> bool:
+        self.spend(200)
+        # One or two letters are like many things
+        needed = _LIKE if len(letters) > 2 else _FEW_ALIKE
+        like = pixels.likeness(union(x.char.bbox for x in letters), needed)
+        return len(letters) > 2 if like is None else like >= needed
+
+    def _spread_along_lines(self, below: set[int], pixels: Pixels) -> None:
+        """A picture that hides one word is no scan of the words beside it, unless it
+        shows them."""
+        lines: dict[int, list[list[_Letter]]] = defaultdict(list)
+        for word in self.words:
+            if id(word[0]) in below:
+                lines[word[0].char.line].append(word)
+        for line in lines.values():
+            for words in (line, line[::-1]):
+                for word, beside in pairwise(words):
+                    if (
+                        any(x.state == _FLAT_PICTURE for x in word)
+                        and all(x.state == _PICTURE for x in beside if id(x) in below)
+                        and self._same_picture(word[0], beside[0])
+                        and not self._is_shown(beside, pixels)
+                    ):
+                        for x in beside:
+                            if id(x) in below:
+                                x.state = _FLAT_PICTURE
+
+    def _same_picture(self, a: _Letter, b: _Letter) -> bool:
+        def pictures(x: _Letter) -> set[int]:
+            return {
+                i
+                for cell in self.image_grid.lists(x.char.bbox)
+                for i in cell
+                if coverage(x.char.bbox, self.images[i].bbox) >= COVERED
+            }
+
+        return not pictures(a).isdisjoint(pictures(b))
+
+    def _check_recognised(self, words: list[list[_Letter]], pixels: Pixels) -> None:
+        """Recognised words that a scan does not show, although it shows the others:
+        something with strokes of its own was put over them, like a hatched box."""
+        found = []
+        for letters in words:
+            rest = [x for x in letters if x.state != _FLAT_PICTURE]
+            if len(letters) > 2 and rest and _invisible(rest[0].span):
+                found.append((union(x.char.bbox for x in rest), letters))
+        sample = []
+        for box, _ in found[:: len(found) // 12 + 1]:
+            self.spend(1000)
+            if (like := pixels.likeness(box, 1.0)) is not None:
+                sample.append(like)
+        if len(sample) < 3 or (usual := sorted(sample)[len(sample) // 2]) < ALIKE:
+            self._compare_words(found, pixels)
+            return
+        needed = max(UNLIKE, usual / 2)
+        for box, letters in found:
+            self.spend(100)
+            like = pixels.likeness(box, needed)
+            if like is not None and like < needed:
+                blank = sum(x.state == _FLAT_PICTURE for x in letters)
+                for x in letters:  # where most is blank, the rest is dust
+                    x.state, x.share = _FLAT_PICTURE if blank > 2 else _PICTURE, 1.0
+
+    def _compare_words(
+        self, found: list[tuple[BBox, list[_Letter]]], pixels: Pixels
+    ) -> None:
+        """The same where the letters of the file have no shape, or not the right one:
+        a word that looks unlike the other words of the page is not surely a word."""
+        looks = []
+        for box, letters in found:
+            self.spend(20 * len(letters))
+            if look := pixels.texture(box):
+                ink, along, across = look
+                looks.append(((ink, along / len(letters), across), letters))
+        if len(looks) < _FEW_WORDS:
+            return
+        usual = [median(look[n] for look, _ in looks) for n in range(3)]
+        for look, letters in looks:
+            if not all(
+                _LEAST * use <= value <= _MOST * use
+                for value, use in zip(look, usual, strict=True)
+            ):
+                for x in letters:
+                    x.state, x.share = _PICTURE, 1.0
 
     def _backs(self) -> list[ShapeObject]:
         """Shapes that text of the same colour vanishes on."""
@@ -1447,7 +1610,8 @@ def _picture_pieces(run: list[_Letter]) -> list[_Piece]:
         )
         ocr = part[0].span.render_mode == 3
         if ocr and (not blank or len(part) < 3):
-            if part[0].state == _PICTURE:
+            # Two letters are no proof, but if they are a whole word, no detail either
+            if part[0].state == _PICTURE or all(x.short for x in part):
                 pieces.append(_Piece(part, _PICTURE))
             continue
         kind = _HIDDEN if blank else _PICTURE
