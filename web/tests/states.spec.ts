@@ -4,29 +4,13 @@ import {
   breakEngine,
   checked,
   choose,
-  expectAccessible,
-  expectNothingCutOff,
   heading,
+  inEveryLook,
   pdf,
   primary,
   view,
   ready,
 } from './helpers'
-
-/** Light, dark and right to left, in the state the page is in now. */
-async function inEveryLook(page: Page, state: string) {
-  for (const colorScheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
-    await expectAccessible(page, `${state} ${colorScheme}`)
-  }
-  await expectNothingCutOff(page, state)
-  await page.getByRole('combobox').selectOption('ar')
-  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
-  await expectAccessible(page, `${state} right to left`)
-  await expectNothingCutOff(page, `${state} right to left`)
-  await page.getByRole('combobox').selectOption('en')
-  await expect(page.locator('html')).toHaveAttribute('dir', 'ltr')
-}
 
 test.describe('with one loaded engine', () => {
   test.describe.configure({ mode: 'serial' })

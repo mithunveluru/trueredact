@@ -130,6 +130,9 @@ export function Result(props: {
               list: list(result.not_checked.map((code) => t(`not_checked.${code}`))),
             })}
           </p>
+          <p>
+            <a href="#limits">{t('footer.limits')}</a>
+          </p>
         </div>
         <div role="alert">
           {fixing === 'refused' && (

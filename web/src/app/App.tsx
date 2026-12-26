@@ -13,6 +13,8 @@ import { Fixed } from './Fixed'
 import { Footer, Header } from './Frame'
 import { fixedName, saveFile } from './files'
 import { Guard } from './Guard'
+import { useI18n } from '../i18n'
+import { Info, INFO_TITLES, leaveInfo, useInfoName, type InfoName } from './Info'
 import { forgetPage } from './PageImage'
 import { Problem } from './Problem'
 import { Result } from './Result'
@@ -78,7 +80,15 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
     },
     [engine, stop],
   )
-  const check = useCallback((file: File) => void runCheck(file), [runCheck])
+  const check = useCallback(
+    (file: File) => {
+      leaveInfo()
+      void runCheck(file)
+    },
+    [runCheck],
+  )
+
+  useLocalFile(engine, 'file' in view ? view.file : null, check)
 
   const restart = useCallback(() => {
     stop()
@@ -97,14 +107,21 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
   const dragging = useFileDrop(check, !tooOld)
 
   useIdleStart(engine, tooOld)
-  const main = useFocusOnChange(view.name)
+  const info = useInfoName()
+  useTitle(info)
+  const main = useFocusOnChange(view.name, info)
   // A new file is a new screen, also when it replaces one that is being checked.
   const screen = useIdentity('run' in view ? view.run : view.name)
 
   return (
     <>
       <Header />
-      <main ref={main} className="main" data-view={view.name}>
+      {info && (
+        <main className="main" data-info={info}>
+          <Info name={info} engine={engine} onFile={tooOld ? null : check} />
+        </main>
+      )}
+      <main ref={main} className="main" data-view={view.name} hidden={!!info}>
         <Guard key={screen} onError={fail}>
           {view.name === 'start' && (
             <Start engine={engine} load={load} dragging={dragging} onFile={check} onFail={fail} />
@@ -165,6 +182,26 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
   )
 }
 
+/**
+ * The local program holds the file in a process of its own, which would go on after the tab
+ * is closed. A browser can bring the page back as it was, and then the file is checked again.
+ */
+function useLocalFile(engine: Engine, file: File | null, check: (file: File) => void) {
+  useEffect(() => {
+    if (!engine.local) return
+    const close = () => engine.cancel()
+    const reopen = (event: PageTransitionEvent) => {
+      if (event.persisted && file) check(file)
+    }
+    window.addEventListener('pagehide', close)
+    window.addEventListener('pageshow', reopen)
+    return () => {
+      window.removeEventListener('pagehide', close)
+      window.removeEventListener('pageshow', reopen)
+    }
+  }, [engine, file, check])
+}
+
 /** A number that changes when `value` becomes another one. */
 function useIdentity(value: unknown) {
   const [seen, setSeen] = useState({ value, count: 0 })
@@ -192,14 +229,24 @@ export function savesData() {
   return connection?.saveData === true || matchMedia('(prefers-reduced-data: reduce)').matches
 }
 
+function useTitle(info: InfoName | null) {
+  const { t } = useI18n()
+  const title = info ? `${t(INFO_TITLES[info])} | TrueRedact` : `TrueRedact. ${t('start.title')}`
+  useEffect(() => {
+    document.title = title
+  }, [title])
+}
+
 /** The control that was pressed is gone after a change, so focus goes to the new heading. */
-function useFocusOnChange(name: string) {
+function useFocusOnChange(view: string, info: InfoName | null) {
   const main = useRef<HTMLElement>(null)
+  // What happens to the file behind a page to read does not disturb the reader.
+  const name = info ?? view
   const first = useRef(name)
   useEffect(() => {
     if (first.current === name) return
     first.current = ''
-    main.current?.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true })
+    document.querySelector<HTMLElement>('main:not([hidden]) h1')?.focus({ preventScroll: true })
     window.scrollTo({ top: 0 })
   }, [name])
   return main

@@ -12,7 +12,7 @@ export const answerOf = (name: string) =>
   JSON.parse(readFileSync(`${FILES}/${name}.json`, 'utf8')) as ScanResult & { problem?: string }
 
 export const view = (page: Page, name: string) => page.locator(`main[data-view="${name}"]`)
-export const heading = (page: Page) => page.locator('main h1')
+export const heading = (page: Page) => page.locator('main:not([hidden]) h1')
 export const primary = (page: Page) => page.locator('main .button.primary')
 
 /** Puts warnings of the page into the test report, so a failed load says why. */
@@ -44,7 +44,7 @@ export async function drop(page: Page, path: string, name = path.split('/').pop(
     [readFileSync(path).toString('base64'), name],
   )
   // Nobody can let go of a file over a page that is not there yet.
-  await expect(page.locator('main')).toBeVisible()
+  await expect(page.locator('main:not([hidden])')).toBeVisible()
   await page.dispatchEvent('body', 'dragover', { dataTransfer: transfer })
   await page.dispatchEvent('body', 'drop', { dataTransfer: transfer })
 }
@@ -92,6 +92,21 @@ export async function expectNothingCutOff(page: Page, state: string) {
     return problems
   })
   expect(cut, state).toEqual([])
+}
+
+/** Light, dark and right to left, in the state the page is in now. */
+export async function inEveryLook(page: Page, state: string) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    await expectAccessible(page, `${state} ${colorScheme}`)
+  }
+  await expectNothingCutOff(page, state)
+  await page.getByRole('combobox').selectOption('ar')
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+  await expectAccessible(page, `${state} right to left`)
+  await expectNothingCutOff(page, `${state} right to left`)
+  await page.getByRole('combobox').selectOption('en')
+  await expect(page.locator('html')).toHaveAttribute('dir', 'ltr')
 }
 
 /** Keeps each full answer the engine sends, so tests can compare it with the native one. */

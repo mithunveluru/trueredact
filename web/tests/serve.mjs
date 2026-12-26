@@ -12,7 +12,9 @@ const TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
   '.pdf': 'application/pdf',
+  '.png': 'image/png',
   '.woff2': 'font/woff2',
 }
 const PACK = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg'])

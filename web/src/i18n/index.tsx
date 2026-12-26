@@ -121,8 +121,7 @@ export function I18nProvider(props: {
   useEffect(() => {
     document.documentElement.lang = language
     document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
-    document.title = `TrueRedact. ${value.t('start.title')}`
-  }, [language, value])
+  }, [language])
 
   return <Context value={value}>{props.children}</Context>
 }

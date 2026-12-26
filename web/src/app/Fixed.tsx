@@ -140,6 +140,9 @@ export function Fixed(props: {
               ]),
             })}
           </p>
+          <p>
+            <a href="#limits">{t('footer.limits')}</a>
+          </p>
         </div>
       </div>
     </div>

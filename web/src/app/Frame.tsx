@@ -29,6 +29,10 @@ export function Footer({ engine }: { engine: Engine }) {
   const [closed, setClosed] = useState(false)
   return (
     <footer className="footer">
+      <a href="#guide">{t('footer.guide')}</a>
+      <a href="#limits">{t('footer.limits')}</a>
+      <a href="#privacy">{t('footer.privacy')}</a>
+      <a href="./notices.txt">{t('footer.licences')}</a>
       <a href={REPOSITORY}>{t('footer.source')}</a>
       <a href={`${REPOSITORY}/issues/new?title=Translation`}>{t('footer.translate')}</a>
       {engine instanceof LoopbackEngine && (

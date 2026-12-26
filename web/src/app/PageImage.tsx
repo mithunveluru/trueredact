@@ -38,7 +38,7 @@ export function PageImage(props: {
 
   useLayoutEffect(() => {
     let current = true
-    const width = (frame.current?.clientWidth ?? 600) * Math.min(devicePixelRatio, 2) * zoom
+    const width = (frame.current?.clientWidth || 600) * Math.min(devicePixelRatio, 2) * zoom
     const pixels = Math.round(Math.min(width, MAX_WIDTH))
     const show = (blob: Blob | null) =>
       setImage({ size: request.current, url: blob && URL.createObjectURL(blob) })
