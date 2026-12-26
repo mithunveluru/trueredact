@@ -118,18 +118,56 @@ def explicit(data: bytes) -> bytes:
     return b"".join([*out, data[done:]])
 
 
+_SETTINGS = frozenset(
+    b"/Registry /Ordering /CharSet /Panose /DA /ID /Lang /CreationDate /ModDate "
+    b"/LastModified /M /O /U /OE /UE /Perms /Cert /ByteRange /Lookup".split()
+)
+"""Their values are settings for programs. A change would break a font or a colour."""
+
+
 def rewrite_strings(described: bytes, change: Callable[[str], str | None]) -> bytes:
     """An object with some of its text values replaced. `change` gives the new text,
     or None to leave a value alone."""
     out: list[bytes] = []
     done = 0
+    key = b""
     for kind, start, end in tokens(described):
-        if kind not in ("string", "hex"):
+        if kind == "name":
+            key = described[start:end]
+        if kind not in ("string", "hex") or key in _SETTINGS:
             continue
         new = change(decode_text(string_value(described[start:end])))
         if new is not None:
             out += [described[done:start], encode_text(new)]
             done = end
+    return b"".join([*out, described[done:]])
+
+
+_HASH = re.compile(rb"#([0-9A-Fa-f]{2})")
+
+
+def name_value(raw: bytes) -> str:
+    """A PDF name as people would read it."""
+    value = _HASH.sub(lambda match: bytes.fromhex(match[1].decode()), raw[1:])
+    try:
+        return value.decode()
+    except UnicodeDecodeError:
+        return value.decode("latin-1")
+
+
+def rename_targets(described: bytes, names: dict[str, bytes]) -> bytes:
+    """An object in which links and actions point to places by their new names."""
+    out: list[bytes] = []
+    done = 0
+    key = b""
+    for kind, start, end in tokens(described):
+        word = described[start:end]
+        if kind == "name" and key in (b"/Dest", b"/D"):
+            new = names.get(name_value(word))
+            if new is not None:
+                out += [described[done:start], new]
+                done = end
+        key = word
     return b"".join([*out, described[done:]])
 
 

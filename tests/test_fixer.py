@@ -4,8 +4,11 @@
 object of the new file and looks for the words, and for the glyph codes behind them.
 """
 
+import html
+import json
 import re
 import time
+import unicodedata
 
 import pymupdf
 import pytest
@@ -1076,8 +1079,8 @@ def test_an_object_that_cannot_be_read_is_never_passed_over(monkeypatch):
 
 @pytest.mark.parametrize(
     "step",
-    ["_write", "_unpainted_drawings", "_every_glyph", "_same_picture", "detect_page"]
-    + ["_hide_elsewhere", "_forget_structure", "_is_signed", "_secrets"],
+    ["_write", "_unpainted", "_every_glyph", "_same_picture", "detect_page"]
+    + ["_hide_elsewhere", "_forget_structure", "_is_signed", "_copies"],
 )
 def test_no_step_can_fail_without_an_answer(monkeypatch, step):
     def fails(*args, **kwargs):
@@ -1330,3 +1333,303 @@ def test_marks_in_the_content_are_read_in_time():
 
     small = min(cost(20_000) for _ in range(2))
     assert cost(80_000) < 6 * small + 0.2
+
+
+# ------------------------------------------- the same words written in another way
+
+
+def hidden_name(name):
+    """A page with a covered name in any script, and a line that stays."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_htmlbox((30, 30, 370, 60), "<p>Kept line</p>")
+    page.insert_htmlbox((30, 100, 370, 140), f"<p>{html.escape(name)}</p>")
+    page.draw_rect(pymupdf.Rect(28, 98, 372, 142), color=None, fill=(0, 0, 0))
+    return doc
+
+
+def add_stream(doc, body, entries="<<>>"):
+    xref = doc.get_new_xref()
+    doc.update_object(xref, entries)
+    doc.update_stream(xref, body)
+    return xref
+
+
+def pdf_text(value):
+    return f"<{(chr(0xFEFF) + value).encode('utf-16-be').hex()}>"
+
+
+def pdf_name(value):
+    return "".join(
+        chr(b) if chr(b).isalnum() and b < 128 else f"#{b:02X}" for b in value.encode()
+    )
+
+
+def written_everywhere(doc, name):
+    """The name in every place of a file that has room for words."""
+    catalog = doc.pdf_catalog()
+    title = f"Case of {name} file"
+    doc.set_metadata({"title": title, "keywords": name.replace(" ", "_") + "_v2.docx"})
+    markup = html.escape(name).replace("&#x27;", "&apos;")
+    coded = "".join(f"&#x{ord(c):X};" for c in name)
+    doc.set_xml_metadata(
+        f"<x:xmpmeta xmlns:x='adobe:ns:meta/'><t a='{markup}'>Case of {markup} file</t>"
+        f"<u>Case of {coded} file</u></x:xmpmeta>"
+    )
+    doc.set_toc([[1, title, 1]])
+    script = f"var kept = 1; var who = {json.dumps(title)};"
+    first = add_stream(doc, script.encode())
+    second = add_stream(doc, f"app.alert('{title}');".encode())
+    doc.xref_set_key(
+        catalog,
+        "OpenAction",
+        f"<</S/JavaScript/JS {first} 0 R/Next<</S/JavaScript/JS {second} 0 R>>>>",
+    )
+    page = doc[0].xref
+    doc.xref_set_key(catalog, "Dests", f"<</{pdf_name(name)}[{page} 0 R/Fit]>>")
+    link = doc.get_new_xref()
+    doc.update_object(
+        link,
+        "<</Type/Annot/Subtype/Link/Rect[30 5 90 20]/Border[0 0 0]"
+        f"/Dest/{pdf_name(name)}>>",
+    )
+    note = doc.get_new_xref()
+    doc.update_object(
+        note,
+        "<</Type/Annot/Subtype/Text/F 2/Rect[200 5 210 15]/Contents"
+        f"{pdf_text(title)}>>",
+    )
+    doc.xref_set_key(page, "Annots", f"[{link} 0 R {note} 0 R]")
+    root, part = doc.get_new_xref(), doc.get_new_xref()
+    doc.update_object(root, f"<</Type/StructTreeRoot/K {part} 0 R>>")
+    doc.update_object(part, f"<</S/Figure/P {root} 0 R/Alt{pdf_text(title)}>>")
+    doc.xref_set_key(catalog, "StructTreeRoot", f"{root} 0 R")
+    field = doc.get_new_xref()
+    doc.update_object(field, f"<</FT/Tx/T(Who)/V{pdf_text(title)}>>")
+    doc.xref_set_key(catalog, "AcroForm", f"<</Fields[{field} 0 R]>>")
+    doc.embfile_add(f"{name}.txt", b"unrelated", filename=f"{name}.txt")
+
+
+def decoded_once(value):
+    """What people and programs read behind the codes. Written apart from the engine."""
+    value = html.unescape(value)
+    value = re.sub(r"#([0-9A-Fa-f]{2})", lambda m: chr(int(m[1], 16)), value)
+    return re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m[1], 16)), value)
+
+
+def bare(value):
+    """Letters and digits only, without case and accents."""
+    value = unicodedata.normalize("NFKD", value).casefold()
+    # \u0640 only makes an Arabic word wider
+    return "".join(
+        c for c in value if unicodedata.category(c)[0] in "LN" and c != "\u0640"
+    )
+
+
+def every_word_of(data):
+    """All strings, names and text streams of a file, with codes read."""
+    doc = pymupdf.open("pdf", data)
+    out = []
+    for xref in range(1, doc.xref_length()):
+        described = doc.xref_object(xref, compressed=True, ascii=True)
+        for hexed in re.findall(r"<([0-9A-Fa-f]+)>", described):
+            raw = bytes.fromhex(hexed + "0" * (len(hexed) % 2))
+            out += [raw.decode("latin-1"), raw.decode("utf-16-be", "ignore")]
+        plain = decoded_once(described)
+        out += [plain, plain.encode("latin-1", "ignore").decode("utf-8", "ignore")]
+        if doc.xref_is_stream(xref) and "/FontFile" not in described:
+            stream = doc.xref_stream(xref) or b""
+            if b"\0" not in stream:
+                out.append(decoded_once(stream.decode("utf-8", "ignore")))
+    return out
+
+
+SPELLINGS = {
+    "sharp s": ("Anna Weiß", ["Anna Weiß", "ANNA WEISS", "anna weiss"]),
+    "accents": ("José Piña", ["José Piña", "Jose\u0301 Pin\u0303a", "Jose Pina"]),
+    "apostrophe": ("Pat O’Brien", ["Pat O'Brien", "Pat O’Brien", "PAT O‘BRIEN"]),
+    "hyphen": ("Lea Kern\u2010Wolf", ["Lea Kern-Wolf", "Lea Kern\u2011Wolf"]),
+    "ligature": ("Steffi Fink", ["Ste\ufb03 \ufb01nk", "Steffi Fink"]),
+    "gaps": (
+        "John Smith",
+        ["john_smith", "John\u00a0Smith", "John-Smith", "JohnSmith"],
+    ),
+    "hindi": ("मीरा कुलकर्णी", ["मीरा कुलकर्णी", "मीरा\u200c कुलकर्णी"]),
+    "arabic": ("محمد الخطيب", ["محمد الخطيب", "مُحَمَّد الخطيب", "محمـد الخطيب"]),
+    "number": ("555-123-4567", ["555-123-4567", "555 123 4567", "5551234567"]),
+}
+
+
+@pytest.mark.parametrize("case", SPELLINGS)
+def test_a_name_goes_however_it_is_written(case):
+    name, spellings = SPELLINGS[case]
+    for spelling in spellings:
+        doc = hidden_name(name)
+        written_everywhere(doc, spelling)
+        data = doc.tobytes()
+        parts = [bare(name)] + [bare(w) for w in name.split() if len(bare(w)) > 2]
+        assert sum(bare(name) in bare(t) for t in every_word_of(data)) >= 10
+        _, answer = fix(data)
+        assert answer["ok"], (spelling, answer["manual"], answer["reason"])
+        left = [
+            t for t in every_word_of(answer["data"]) if any(p in bare(t) for p in parts)
+        ]
+        assert left == [], spelling
+        fixed = pymupdf.open("pdf", answer["data"])
+        title = fixed.metadata["title"]
+        assert title.startswith("Case of ") and title.endswith(" file"), title
+        assert "Kept line" in text(answer["data"])
+        assert fixed[0].get_links()[0]["page"] == 0, "the link still works"
+
+
+@pytest.mark.parametrize(
+    ("title", "stays"),
+    [
+        ("Smith contract", " contract"),
+        ("john_smith_contract.docx", "contract.docx"),
+        ("JohnSmithContract", "Contract"),
+        ("About J. SMITH, 2024", ", 2024"),
+        ("Blacksmith Johnson", "Blacksmith Johnson"),
+    ],
+)
+def test_one_word_of_the_name_goes_too_but_not_inside_other_words(title, stays):
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    doc.set_metadata({"title": title})
+    _, answer = fix(doc.tobytes())
+    assert answer["ok"]
+    now = pymupdf.open("pdf", answer["data"]).metadata["title"]
+    assert now.endswith(stays)
+    assert (now == title) == (title == stays)
+
+
+def test_a_word_people_can_still_read_stays():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    doc.new_page().insert_text((50, 60), "The Smith family")
+    doc.set_metadata({"title": "Smith and John"})
+    _, answer = fix(doc.tobytes())
+    assert answer["ok"]
+    title = pymupdf.open("pdf", answer["data"]).metadata["title"]
+    assert title.startswith("Smith and ") and "John" not in title
+
+
+@pytest.mark.parametrize(
+    "filters", ["/FooDecode", "/FlateDecode", "[/Crypt/FooDecode]"]
+)
+def test_a_stream_nobody_can_read_means_no_clean_answer(filters):
+    """Another program may be able to read it, and find the name in it."""
+    entries = f"/Type/Metadata/Subtype/XML/Filter{filters}/Length 12".encode()
+    data = written_by_hand(
+        leaky(root=b"/Metadata 11 0 R")
+        | {11: b"<<" + entries + b">>stream\n\x01\x02Mary Jones\nendstream"}
+    )
+    _, answer = fix(data)
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
+    assert not answer["checks"]["text_gone"]
+    assert "cannot be read" in answer["reason"]
+
+
+# ------------------------------------------------ copies of the words nobody can see
+
+
+def out_of_sight(how):
+    """The name once more on page 2, where a reader cannot see it."""
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((50, 260), "Second page", fontsize=12)
+    where, more = (50, 60), {}
+    if how == "cropped":
+        page.set_cropbox(pymupdf.Rect(0, 100, 400, 300))
+    elif how == "beside":
+        where = (500, 60)
+    elif how == "tiny":
+        more = {"fontsize": 0.5}
+    elif how == "invisible":
+        more = {"render_mode": 3}
+    elif how == "white":
+        more = {"color": (1, 1, 1)}
+    at = pymupdf.Point(*where)
+    if how == "cropped":
+        at = pymupdf.Point(50, -40)
+    page.insert_text(at, "John Smith", **more)
+    if how == "under a photo":
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 4, 4), False)
+        pix.set_rect(pix.irect, (90,))
+        page.insert_image(pymupdf.Rect(40, 40, 200, 70), pixmap=pix)
+    doc.set_metadata({"title": "Case of John Smith"})
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize(
+    "how", ["cropped", "beside", "tiny", "invisible", "white", "under a photo"]
+)
+def test_a_copy_nobody_can_see_is_no_reason_to_keep_the_name(how):
+    data = out_of_sight(how)
+    assert any(c[1] == "J" for c in letters(data) if c[0] == 1)
+    before, answer = fix(data)
+    named = {f["id"] for f in before["findings"]}
+    if not answer["ok"]:
+        assert set(answer["manual"]) <= named and answer["manual"]
+        assert not answer["checks"]["text_gone"]
+        return
+    left = "".join(c[1] for c in letters(answer["data"]) if c[0] == 1)
+    elsewhere = [f for f in before["findings"] if f["page"] == 2]
+    assert "JohnSmith" not in left or elsewhere, "gone, or shown to the reader"
+    assert "Secondpage" in left
+    title = pymupdf.open("pdf", answer["data"]).metadata["title"]
+    assert "John" not in title and "Smith" not in title
+
+
+def test_a_small_but_readable_copy_counts():
+    doc = pymupdf.open("pdf", covers.build(NAME_BOX))
+    doc.new_page().insert_text((50, 60), "John Smith", fontsize=6)
+    doc.set_metadata({"title": "Case of John Smith"})
+    _, answer = fix(doc.tobytes())
+    assert answer["ok"]
+    fixed = pymupdf.open("pdf", answer["data"])
+    assert fixed.metadata["title"] == "Case of John Smith"
+
+
+@pytest.mark.parametrize("kind", ["template", "pattern"])
+def test_words_in_glyph_codes_on_no_page_go_too(kind):
+    """Kept as a template or as a pattern, both painted by nobody."""
+    codes = "<" + "".join(f"{ord(c) - 29:04x}" for c in "Mary Jones") + ">"
+    unicode_map = (
+        b"/CIDInit/ProcSet findresource begin 12 dict begin begincmap /CMapName/A def "
+        b"1 begincodespacerange<0000><ffff>endcodespacerange 1 beginbfrange"
+        b"<0003><0060><0020>endbfrange endcmap end end"
+    )
+    content = f"BT /G 12 Tf 9 9 Td {codes} Tj ET".encode()
+    font = b"<</Font<</G 12 0 R>>>>"
+    where = (
+        b"<</Type/Template/MediaBox[0 0 400 300]/Resources"
+        + font
+        + b"/Contents 11 0 R>>"
+        if kind == "template"
+        else b"<</Kept 11 0 R>>"
+    )
+    entries = (
+        b""
+        if kind == "template"
+        else b"/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 400 300]/XStep 400"
+        b"/YStep 300/Resources" + font
+    )
+    root = b"/Names<</Templates<</Names[(One) 10 0 R]>>>>"
+    data = written_by_hand(
+        leaky(root=root if kind == "template" else b"/Kept 10 0 R")
+        | {
+            10: where,
+            11: b"<<%b/Length %d>>stream\n%b\nendstream"
+            % (entries, len(content), content),
+            12: b"<</Type/Font/Subtype/Type0/BaseFont/A/Encoding/Identity-H"
+            b"/DescendantFonts[13 0 R]/ToUnicode 14 0 R>>",
+            13: b"<</Type/Font/Subtype/CIDFontType2/BaseFont/A/CIDSystemInfo<<"
+            b"/Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/FontDescriptor 15 0 R>>",
+            14: b"<</Length %d>>stream\n%b\nendstream"
+            % (len(unicode_map), unicode_map),
+            15: b"<</Type/FontDescriptor/FontName/A/Flags 32/FontBBox[0 0 1000 1000]"
+            b"/ItalicAngle 0/Ascent 800/Descent -200/CapHeight 700/StemV 80>>",
+        }
+    )
+    assert codes.encode() in data
+    fixed = check(data)
+    assert search(fixed, codes=[bytes.fromhex(codes[1:-1])]) == []

@@ -1,0 +1,428 @@
+"""Finding removed words again, however they are written. No PyMuPDF.
+
+`Anna Weiß` can come back as ANNA WEISS in a title, as `anna_weiss.docx`, with its
+letters in codes such as `&#xDF;`, or with accents that are characters of their own.
+So both sides are brought into one plain form first. Every match is then taken back to
+its place in the text as it was, because only that place may be changed.
+"""
+
+import html
+import re
+import unicodedata
+from array import array
+from bisect import bisect_right
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from functools import cached_property
+
+BLOCKS = "\u2588\u2588\u2588"
+
+UNKNOWN = "\ufffd"
+"""A letter whose name the file does not tell. Fonts of Indic and Arabic text have many:
+one drawing stands for several letters."""
+
+_MIN_WEIGHT = 3
+_LONG = 6
+"""Letters a word needs before finding it in raw data means anything. In a colour
+profile of some megabytes every word of three letters turns up by chance."""
+
+_SPACES = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\u2028\u2029\u3000"
+_HYPHENS = "-\u058a\u05be\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fb\uff65"
+_APOSTROPHES = "'`\u02b9\u02bb\u02bc\u02bd\u02c8\u2018\u2019\u201a\u201b\u2032\u2035"
+_UNSEEN = "\u00ad\u061c\u115f\u1160\u180e\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff"
+_LOOSE_MARKS = [
+    *range(0x300, 0x370),  # accents: Pena finds Peña, and either way of writing it
+    *range(0x591, 0x5BE),  # vowel points, which Hebrew and Arabic mostly leave out
+    *range(0x610, 0x61B),
+    0x640,
+    *range(0x64B, 0x660),
+    0x670,
+    *range(0x202A, 0x202F),
+    *range(0x2066, 0x206A),
+    *range(0xFE00, 0xFE10),
+]
+_DROPPED = dict.fromkeys(
+    [*map(ord, _SPACES + _HYPHENS + _APOSTROPHES + _UNSEEN + "_"), *_LOOSE_MARKS]
+)
+
+_GAPS = frozenset(map(chr, _DROPPED))
+
+_ESCAPE = re.compile(
+    r"&(?:#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z][a-z0-9]{1,30});"
+    r"|(?:%[0-9a-f]{2})+|(?:#[0-9a-f]{2})+"
+    r"|(?:\\u[0-9a-f]{4})+|\\u\{[0-9a-f]{1,6}\}|\\x[0-9a-f]{2}|\\[0-3]?[0-7]{1,2}|\\.",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG = re.compile(r"<[^<>]*>")
+_ATTRIBUTE = re.compile(r"([\w:.-]+)\s*=\s*(\"[^\"]*\"|'[^']*')")
+_DATE = re.compile(r"\d{4}-\d\d-\d\dT[\d:.+Z-]+|D:\d{8,14}")
+_SCRIPT = re.compile(r"\bvar\s|\bfunction\b|\bthis\.|\bapp\.|\bevent\.")
+_COMMANDS = re.compile(
+    r"\b(?:this|for|var|function|return|event|value|app|new|while|with|false|true|"
+    r"null|else|switch|case|break|try|catch|util|color|get\w*|set\w*)\b"
+)
+
+
+def _plain(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text).casefold()
+    return unicodedata.normalize("NFKD", folded).translate(_DROPPED)
+
+
+def _is_letter(char: str) -> bool:
+    return char.isalnum() or char == UNKNOWN or unicodedata.category(char)[0] == "M"
+
+
+def _stands_alone(char: str) -> bool:
+    """Chinese, Japanese and Korean are written without spaces around a name."""
+    return ord(char) >= 0x2E80 or 0x1100 <= ord(char) <= 0x11FF
+
+
+@dataclass(frozen=True, slots=True)
+class Secret:
+    """Removed words that must not be found anywhere else in the file."""
+
+    letters: str
+    single: bool
+    """One word. It may also be an ordinary one, so it is not looked for in places
+    where such words are part of the machinery, like the name of an XML tag."""
+
+
+def secrets_in(text: str) -> list[Secret]:
+    """The whole text and each of its words. Very short ones are left out, because
+    they would match everywhere."""
+    words = _words(text)
+    found = dict.fromkeys(words)
+    whole = text.strip("".join({c for c in text if not _is_letter(c)}))
+    pieces = [(whole, len(words) < 2 and len(whole.split()) < 2)]
+    pieces += [(word, True) for word in found]
+    secrets: dict[str, Secret] = {}
+    for piece, single in pieces:
+        weight = sum(
+            2 if ord(c) >= 0x2E80 else _is_letter(c)
+            for c in unicodedata.normalize("NFC", piece)
+            if ord(c) not in _DROPPED and c != UNKNOWN
+        )
+        letters = _plain(piece)
+        if weight >= _MIN_WEIGHT and letters:
+            secrets.setdefault(letters, Secret(letters, single))
+    return list(secrets.values())
+
+
+def _words(text: str) -> list[str]:
+    """Numbers keep the points and dashes inside them, and names their apostrophe."""
+    words, start = [], None
+    for at, char in enumerate(text + " "):
+        inside = _is_letter(char) or char in _UNSEEN or char in _APOSTROPHES
+        if not inside and 0 < at < len(text) - 1 and char in ".,:/-":
+            inside = text[at - 1].isdigit() and text[at + 1].isdigit()
+        if inside and start is None:
+            start = at
+        elif not inside and start is not None:
+            words.append(text[start:at])
+            start = None
+    return words
+
+
+def _decoded(match: re.Match[str]) -> str:
+    code = match[0]
+    if code[0] == "&":
+        return html.unescape(code)
+    if code[0] in "%#":
+        raw = bytes.fromhex(code.replace(code[0], ""))
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
+            return raw.decode("latin-1")
+    if code[1] in "uU" and len(code) > 2:
+        if code[2] == "{":
+            number = int(code[3:-1], 16)
+            return chr(number) if number <= 0x10FFFF else " "
+        raw = bytes.fromhex(re.sub(r"\\u", "", code, flags=re.IGNORECASE))
+        return raw.decode("utf-16-be", "replace")
+    if code[1] in "xX" and len(code) == 4:
+        return bytes.fromhex(code[2:]).decode("latin-1")
+    if code[1].isdigit() and code[1] < "8":
+        return chr(int(code[1:], 8))
+    return " " if code[1] in "nrtbfv" else code[1:]
+
+
+class _Reading:
+    """One way to read a text: as it is, with its codes read, or without its tags."""
+
+    def __init__(self, text: str, codes: bool = False, tags: bool = False) -> None:
+        self.text, self._codes, self._tags = text, codes, tags
+        self.plain = _plain(self.decoded())
+
+    def decoded(self) -> str:
+        return "".join(part for part, _, _ in self._parts())
+
+    def _parts(self) -> Iterator[tuple[str, int, int]]:
+        """Pieces of the text. One that came from a code has its whole place."""
+        done = 0
+        patterns = []
+        if self._tags:
+            patterns.append(_TAG.pattern)
+        if self._codes:
+            patterns.append(_ESCAPE.pattern)
+        if patterns:
+            for match in re.finditer(
+                "|".join(patterns), self.text, re.IGNORECASE | re.DOTALL
+            ):
+                yield self.text[done : match.start()], done, 0
+                is_tag = self._tags and match[0][0] == "<"
+                yield "" if is_tag else _decoded(match), match.start(), match.end()
+                done = match.end()
+        yield self.text[done:], done, 0
+
+    def _pieces(self) -> Iterator[tuple[str, int, int]]:
+        for part, start, end in self._parts():
+            if end:
+                yield part, start, end
+                continue
+            for at in range(0, len(part), 500):
+                yield part[at : at + 500], start + at, 0
+
+    @cached_property
+    def _map(self) -> tuple[array, array, array, str]:
+        """For each letter of `plain` the number of its unit, and for each unit where
+        it starts and ends. A unit is a letter with the marks that sit on it."""
+        owner, starts, ends = array("I"), array("I"), array("I")
+        firsts: list[str] = []
+        cluster: list[str] = []
+
+        def settle() -> None:
+            if cluster:
+                owner.extend([len(starts) - 1] * len(_plain("".join(cluster))))
+                cluster.clear()
+
+        for part, start, end in self._pieces():
+            if not end and part.isascii():
+                # Nearly all of a long text, so this has to be quick
+                settle()
+                first = len(starts)
+                starts.extend(range(start, start + len(part)))
+                ends.extend(range(start + 1, start + len(part) + 1))
+                owner.extend(i for i, c in enumerate(part, first) if c not in _GAPS)
+                firsts.append(part)
+                continue
+            for at, char in enumerate(part, start):
+                place = (start, end) if end else (at, at + 1)
+                if cluster and unicodedata.combining(char):
+                    cluster.append(char)
+                    ends[-1] = place[1]
+                    continue
+                settle()
+                starts.append(place[0])
+                ends.append(place[1])
+                firsts.append(char)
+                cluster.append(char)
+        settle()
+        return owner, starts, ends, "".join(firsts)
+
+    def _edge(self, at: int, secret: str, whole_words: bool) -> bool:
+        """May a word start or end before this letter of `plain`?"""
+        owner, _, _, chars = self._map
+        if at in (0, len(owner)):
+            return True
+        a, b = owner[at - 1], owner[at]
+        if b != a + 1:
+            return a != b  # something was left out between them, such as a space
+        before, after = chars[a], chars[b]
+        if not _is_letter(before) or not _is_letter(after):
+            return True
+        if _stands_alone(before) or _stands_alone(after):
+            return True
+        if whole_words:
+            return False
+        if before.isdigit() != after.isdigit():
+            return not secret.isdigit()
+        return before.islower() and after.isupper()
+
+    def places(self, secret: Secret, at: int, whole_words: bool) -> tuple | None:
+        """The units of a match found at this place of `plain`, if it is one."""
+        owner = self._map[0]
+        end = at + len(secret.letters)
+        if len(owner) != len(self.plain):
+            # Marks in an unusual order. Rare, and then the safe answer is the whole
+            return None if whole_words else (0, len(self._map[1]) - 1)
+        if not self._edge(at, secret.letters[0], whole_words):
+            return None
+        if not self._edge(end, secret.letters[-1], whole_words):
+            return None
+        first, last = owner[at], owner[end - 1]
+        if whole_words and not secret.single and last - first < len(set(owner[at:end])):
+            return None  # Ann Abel is not Annabel
+        return first, last
+
+    def spans(self, first: int, last: int) -> list[tuple[int, int]]:
+        """Where these units are in the text, without the tags between them."""
+        _, starts, ends, _ = self._map
+        spans = [(starts[first], ends[first])]
+        for unit in range(first + 1, last + 1):
+            if starts[unit] <= spans[-1][1]:
+                spans[-1] = spans[-1][0], max(ends[unit], spans[-1][1])
+            else:
+                spans.append((starts[unit], ends[unit]))
+        return spans
+
+
+def _readings(text: str) -> Iterator[_Reading]:
+    yield _Reading(text)
+    codes = _ESCAPE.search(text) is not None
+    if codes:
+        yield _Reading(text, codes=True)
+    if _is_markup(text):
+        yield _Reading(text, codes=codes, tags=True)
+
+
+def _is_markup(text: str) -> bool:
+    return text[:200].lstrip("\ufeff \t\r\n")[:1] == "<"
+
+
+def _machinery(text: str) -> list[tuple[int, int]]:
+    """Places where an ordinary word is not a remark about anybody."""
+    fixed = [match.span() for match in _DATE.finditer(text)]
+    if _is_markup(text):
+        for tag in _TAG.finditer(text):
+            if tag[0][:2] == "<!":
+                continue
+            done = tag.start()
+            for value in _ATTRIBUTE.finditer(text, *tag.span()):
+                own = not re.match(r"xmlns|xml:|rdf:", value[1]) and tag[0][1] != "?"
+                if own and "://" not in value[2]:
+                    fixed.append((done, value.start(2)))
+                    done = value.end(2)
+            fixed.append((done, tag.end()))
+    if _SCRIPT.search(text):
+        fixed += [match.span() for match in _COMMANDS.finditer(text)]
+    return sorted(fixed)
+
+
+def matches(
+    secrets: Iterable[Secret], texts: list[str], whole_words: bool = False
+) -> Iterator[tuple[Secret, int, list[tuple[int, int]]]]:
+    """Every place where one of the secrets is, as (secret, number of the text, places
+    in it). With `whole_words` only where a reader would see exactly these words, which
+    nobody can say about words with unknown letters.
+
+    One plain search over everything rules out most of many secrets.
+    """
+    readings = [(number, r) for number, t in enumerate(texts) for r in _readings(t)]
+    everything = "\0".join(reading.plain for _, reading in readings)
+    starts, at = [], 0
+    for _, reading in readings:
+        starts.append(at)
+        at += len(reading.plain) + 1
+    secrets = [s for s in secrets if not whole_words or UNKNOWN not in s.letters]
+    wanted = {secret: [secret] for secret in _possible(secrets, everything)}
+    if not whole_words:
+        spelled = _spelled_out(secrets, (reading for _, reading in readings))
+        for word, meant in spelled.items():
+            wanted.setdefault(Secret(word, True), []).extend(meant)
+    fixed: dict[int, list[tuple[int, int]]] = {}
+    raw: dict[int, bool] = {}
+    for secret, meant in wanted.items():
+        at = everything.find(secret.letters)
+        while at >= 0:
+            index = bisect_right(starts, at) - 1
+            number, reading = readings[index]
+            units = reading.places(secret, at - starts[index], whole_words)
+            at = everything.find(secret.letters, at + 1)
+            if units is None:
+                continue
+            spans = reading.spans(*units)
+            if secret.single and not whole_words:
+                if number not in fixed:
+                    text = texts[number]
+                    fixed[number] = _machinery(text)
+                    raw[number] = "begincmap" in text or bool(
+                        re.search(r"[\x00-\x08\x0e-\x1b]", text)
+                    )
+                if raw[number] and len(secret.letters) < _LONG:
+                    continue
+                if any(_overlaps(fixed[number], span) for span in spans):
+                    continue
+            for original in dict.fromkeys(meant):
+                yield original, number, spans
+
+
+def _possible(secrets: list[Secret], everything: str) -> list[Secret]:
+    """Leaves out secrets with a run of letters that is nowhere in the text. Looking
+    each of them up in a long text takes longer."""
+    if len(secrets) < 100:
+        return secrets
+    runs = {everything[i : i + 5] for i in range(len(everything) - 4)}
+    return [
+        secret
+        for secret in secrets
+        if all(
+            secret.letters[i : i + 5] in runs for i in range(len(secret.letters) - 4)
+        )
+    ]
+
+
+_WORD = re.compile(r"[^\s\x00-/:-@\[-`{-\x7f\u2000-\u200b\u2010-\u206f\u3000-\u3002]+")
+
+
+def _spelled_out(
+    secrets: list[Secret], readings: Iterable[_Reading]
+) -> dict[str, list]:
+    """Words of the texts that could be a secret of which some letters are unknown.
+
+    The known letters have to be in the word in the same order. Up to four others may
+    stand anywhere for each unknown one, because a drawing for several letters is often
+    painted out of order.
+    """
+    by_letter: dict[str, list[tuple[Secret, str]]] = {}
+    for secret in secrets:
+        if secret.single and UNKNOWN in secret.letters:
+            known = secret.letters.replace(UNKNOWN, "")
+            starts = "" if secret.letters[0] == UNKNOWN else known[0]
+            by_letter.setdefault(starts, []).append((secret, known))
+    if not by_letter:
+        return {}
+    words = {w for r in readings for w in _WORD.findall(r.decoded())}
+    found: dict[str, list] = {}
+    for word in {_plain(word) for word in words}:
+        for secret, known in [*by_letter.get(word[:1], ()), *by_letter.get("", ())]:
+            more = len(word) - len(known)
+            if 0 <= more <= min(4 * secret.letters.count(UNKNOWN), len(known)):
+                letters = iter(word)
+                if all(letter in letters for letter in known):
+                    found.setdefault(word, []).append(secret)
+    return found
+
+
+def _overlaps(places: list[tuple[int, int]], span: tuple[int, int]) -> bool:
+    at = bisect_right(places, span)
+    return any(a < span[1] and span[0] < b for a, b in places[max(at - 1, 0) : at + 1])
+
+
+def found_in(
+    secrets: Iterable[Secret], texts: list[str], whole_words: bool = False
+) -> list[Secret]:
+    """The secrets that are in any of the texts."""
+    secrets = list(secrets)
+    found = {secret for secret, _, _ in matches(secrets, texts, whole_words)}
+    return [secret for secret in secrets if secret in found]
+
+
+def hide(secrets: Iterable[Secret], text: str, blocks: str = BLOCKS) -> str | None:
+    """The text with blocks in place of the secrets, or None if there are none in it."""
+    marked: list[tuple[int, int, str]] = []
+    for _, _, spans in matches(secrets, [text]):
+        marked += [(a, b, "" if i else blocks) for i, (a, b) in enumerate(spans)]
+    if not marked:
+        return None
+    joined: list[tuple[int, int, str]] = []
+    for start, end, new in sorted(marked):
+        if joined and start < joined[-1][1]:
+            a, b, old = joined[-1]
+            joined[-1] = a, max(b, end), old or new
+        else:
+            joined.append((start, end, new))
+    parts, done = [], 0
+    for start, end, new in joined:
+        parts += [text[done:start], new]
+        done = end
+    return "".join([*parts, text[done:]])

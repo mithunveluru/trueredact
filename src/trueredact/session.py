@@ -121,9 +121,8 @@ class Session:
         damaged = {f["page"] for f in entries.values() if f["code"] == "unreadable"}
         if wanted:
             self._read_other_pages()
-        copy = make_fixed_copy(
-            self._data, wanted, others, list(self._readable.values()), damaged
-        )
+        texts = {page - 1: text for page, text in self._readable.items()}
+        copy = make_fixed_copy(self._data, wanted, others, texts, damaged)
         # A page that could not even be opened has a finding but nothing to remove
         copy.manual += [name for name in entries if name in chosen - wanted.keys()]
         return {
@@ -137,6 +136,7 @@ class Session:
             },
             "manual": copy.manual,
             "notes": copy.notes,
+            "reason": copy.reason,
         }
 
     def _read_other_pages(self) -> None:
