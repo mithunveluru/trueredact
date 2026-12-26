@@ -57,10 +57,40 @@ explained from the file alone. It had to give up on every picture.
 a leak. A photo stays uncertain, because a scan with recognised text under it looks the
 same in the file.
 
+## Text that cannot be seen is never clean
+
+**Context.** Rules for known covers are not enough. A reviewer read the code and built 65
+files with hidden text at its weak spots. 22 were called clean, for example names under
+many thin lines or under a cover made of small pictures.
+
+**Decision.** Keep the rules, and add a check that knows none of them. The page is drawn with
+and without its text. A letter that makes no difference is hidden. Text that is cut away, lies
+outside the visible page or belongs to a hidden comment or field is uncertain.
+
+**Options.** More rules would only have covered the tricks we already knew.
+
+**Consequences.**
+- Checking takes longer. On our set of public documents it took about 1.8 times as long as
+  before. Missing hidden text is worse than waiting.
+- Harmless files can be uncertain. Some IRS booklets carry notes for the printer outside the
+  page. We found no rule that skips such notes and could not also skip a name.
+
+## A page that is too heavy is not started
+
+**Context.** A PDF of a few kilobytes can ask for days of drawing, and MuPDF cannot be stopped
+in the middle.
+
+**Decision.** Estimate the work first. A page over the limit is not drawn and is uncertain. A
+file with such a page gets no fixed copy, because every page of a copy is compared with
+the original.
+
+**Consequences.** The estimate can be wrong. An honest but very heavy page can be refused. The
+largest of 4,943 pages of public documents stays below half of the limit.
+
 ## "Could not check" is an answer of its own
 
 **Decision.** There are three answers: leak, uncertain, clean. A page that is damaged, has no
-text, is too much work or is skipped is uncertain. The command line has its own exit code
+text, is too much work or is skipped is uncertain. So is text that the page does not show. The command line has its own exit code
 for it, 3.
 
 **Options.** Treating uncertain as clean would give false comfort. Treating it as an error
@@ -116,6 +146,24 @@ MuPDF uses. Then open the new file and check it again. Offer it only if the chec
 
 **Consequences.** A place that cannot be fixed cleanly is left for the user and named. The
 original is never changed. Attached files are not opened.
+
+## Removed words are searched for everywhere
+
+**Context.** A name taken off the page can still stand in the title, a bookmark, a link or a
+script. The first version searched a list of known places and missed others. Its final check
+used the same code, so it missed the same ones.
+
+**Decision.** Search everything, except for a short list with a reason and a test for each entry
+(`exempt.py`). A second search with its own code (`leftovers.py`) checks the new file. If the
+words are in a place that cannot be read or changed safely, there is no new file.
+
+**Consequences.**
+- Ordinary words from the hidden text can disappear from a title too. A title with a gap is
+  better than one with the name.
+- Some files get no fixed copy, for example when a font does not name its letters.
+- Both searches share the exempt list, so a wrong entry there would pass both.
+- Words that stand uncovered on another page are named and not removed, because nobody
+  covered them there.
 
 ## One engine everywhere
 
