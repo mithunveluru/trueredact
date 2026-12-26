@@ -128,7 +128,7 @@ the hints below.
   font in the order in which they first come up. A letter that was first used in the removed
   text and is used again later keeps its number, and the number shows where it first came up.
   In our example from LibreOffice, the list read "Dear JohnSmit,yuflsd." before the fix and
-  "Dear oi,yuflsd." after it. `trueredact fix` prints a note when a font still tells the order.
+  "Dear oi,yuflsd." after it. You get a note when a font still tells the order.
   We made copies of the 322 test files with hidden text again after our repairs, and 69 of them
   had this note. Most came from LibreOffice, fpdf2 and Cairo.
 - **Which letters were used, but not their order.** Fonts of the older Type 1 kind, as pdfTeX

@@ -18,8 +18,7 @@ some other covers. If it told you that nothing was found, check that file again.
 - A fixed copy takes the name out of a scan also when the cover is a pattern, a gradient, thin
   lines or a scribble.
 - A fixed copy also takes out letters drawn as shapes under a cover, and letters that no text
-  uses any more from most fonts. `trueredact fix` prints a note if a font can still hint at some
-  letters.
+  uses any more from most fonts. You get a note if a font can still hint at some letters.
 - A fix names removed words and pictures that can still be seen on another page.
   `trueredact fix` then ends with exit code 3.
 - `trueredact ui` opens the same app on your own computer.
