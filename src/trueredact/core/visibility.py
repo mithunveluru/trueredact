@@ -362,6 +362,15 @@ class Visibility:
                 left = [n for n in left if shares[n] is None]
                 if not left:
                     break
+            if left:
+                # Letters can also cut a picture out, and then they show without ink
+                everywhere = b"\xff" * len(ink)
+                lost = _both(*channels).to_bytes(len(ink), "big")
+                part = _Part(everywhere, lost, where, scale)
+                for number in left:
+                    count, gone = part.count(boxes[number])
+                    if count - gone > 0.05 * count:
+                        shares[number] = 0.0
         return shares
 
 

@@ -50,6 +50,22 @@ CHROME["chrome-effects"] = """<style>i{position:absolute;inset:0}</style>
 <div style="writing-mode:vertical-rl;height:120px">客様<span style="position:relative">山田太郎<i
  style="background:#000"></i></span>です</div>"""
 
+# Hidden without any plain box, and a heading cut out of a gradient that hides nothing
+CHROME["chrome-tricks"] = """<style>
+.o{position:relative} .o svg,.o i{position:absolute;left:-2px;top:0;width:110%;height:100%}
+</style>
+<h2 style="background:linear-gradient(90deg,#036,#c30);-webkit-background-clip:text;
+ color:transparent">Summer party</h2>
+<p>Hatched <span class="o">Ruth Fox<svg><defs><pattern id="p" width="4" height="4"
+ patternUnits="userSpaceOnUse"><path d="M0 1h4M0 3h4" stroke="#000" stroke-width="2.1"/>
+ </pattern></defs><rect width="100%" height="100%" fill="url(#p)"/></svg></span> here.</p>
+<p>Scribbled <span class="o">Henry Woods<svg viewBox="0 0 100 20"
+ preserveAspectRatio="none"><path fill="none" stroke="#000" stroke-width="2" d="M0 1H100V2H0
+ V4H100V6H0V8H100V10H0V12H100V14H0V16H100V18H0V20H100"/></svg></span> here.</p>
+<p style="background:linear-gradient(#036,#036);color:#036">Clara Stone left</p>
+<p>Paid <span class="o">5500<i style="background:#fff;width:70px"></i><i
+ style="left:-3px;font-style:normal">55000</i></span></p>"""
+
 SLIDES = r"""\documentclass{beamer}\usetheme{Warsaw}\usepackage{tikz}\begin{document}
 \begin{frame}{Results of the year}\begin{itemize}\item<1-> First \item<2-> Second\end{itemize}
 \begin{block}{A block with a soft shadow}Plain text\end{block}\end{frame}

@@ -36,6 +36,11 @@ def scan(name):
         ("libreoffice-lines", ["Mary Jones", "Carl Young", "Nina Drake"]),
         # A soft shadow and a gradient banner are harmless, a gradient box is not
         ("chrome-effects", ["Ruth Fox", "山田太郎"]),
+        # Patterns, scribbles, the colour of a gradient, and a new number on the old one
+        (
+            "chrome-tricks",
+            ["Ruth Fox", "Henry Woods", "Clara Stone left", "5500"],
+        ),
         # Shadows made with soft masks are listed as solid black boxes over the text
         ("pdftex-slides", ["Hidden diagonal"]),
         (
