@@ -90,6 +90,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=high
       # Also checks the types, and gets the browser engine by its pinned hashes
       - run: npm run build
       - run: npm run lint
@@ -165,6 +166,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -178,6 +181,10 @@ jobs:
           path: src/trueredact/app
       # The wheel is made from the source package, so this checks both
       - run: pip install build && python -m build
+        env:
+          SOURCE_DATE_EPOCH: 1767225600
+      - id: hash
+        run: echo "sha256=$(sha256sum dist/*.whl | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Look inside
         run: |
           for file in dist/*.whl dist/*.tar.gz; do
@@ -242,6 +249,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      TRUEREDACT_WHEEL_SHA256: ${{ needs.package.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,10 +264,17 @@ jobs:
         with:
           name: package
           path: package
+      # The hash comes from the job that built the package, as it would from a release
       - name: Install
         run: |
           TRUEREDACT_WHEEL=./no-release.whl
-          if [ "$KIND" = package ]; then TRUEREDACT_WHEEL="$(ls "$PWD"/package/*.whl)"; fi
+          if [ "$KIND" = package ]; then
+            TRUEREDACT_WHEEL="$(ls "$PWD"/package/*.whl)"
+            if TRUEREDACT_WHEEL="$TRUEREDACT_WHEEL" TRUEREDACT_WHEEL_SHA256=wrong ./install.sh; then
+              echo "a package with another hash was installed" && exit 1
+            fi
+            test ! -e "$HOME/.local/bin/trueredact"
+          fi
           export TRUEREDACT_WHEEL
           ./install.sh | tee install.log
           echo "TRUEREDACT_WHEEL=$TRUEREDACT_WHEEL" >> "$GITHUB_ENV"
@@ -303,13 +319,13 @@ jobs:
         with:
           persist-credentials: false
       # Keep these the same as in the README
-      - run: py -m pip install .
+      - run: py -P -m pip install .
       - name: Scan a leaking file
         run: |
           py tests/fixtures/generate_fixtures.py
-          py -m trueredact.cli scan tests/fixtures/fake_redacted.pdf
+          py -P -m trueredact.cli scan tests/fixtures/fake_redacted.pdf
           if ($LASTEXITCODE -ne 1) { throw "expected exit code 1, got $LASTEXITCODE" }
-          py -m trueredact.cli scan tests/fixtures/clean.pdf
+          py -P -m trueredact.cli scan tests/fixtures/clean.pdf
           if ($LASTEXITCODE -ne 0) { throw "expected exit code 0, got $LASTEXITCODE" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -317,9 +333,9 @@ jobs:
           path: package
       - name: Use the window from the package
         run: |
-          py -m pip install --force-reinstall --no-deps (Get-Item package/*.whl).FullName
+          py -P -m pip install --force-reinstall --no-deps (Get-Item package/*.whl).FullName
           if ($LASTEXITCODE -ne 0) { throw "the package did not install" }
-          py tests/smoke_ui.py tests/fixtures/fake_redacted.pdf py -m trueredact.cli
+          py tests/smoke_ui.py tests/fixtures/fake_redacted.pdf py -P -m trueredact.cli
           if ($LASTEXITCODE -ne 0) { throw "the window did not work" }
 
   deploy:

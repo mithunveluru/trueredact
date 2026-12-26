@@ -12,6 +12,19 @@ updates:
       - dependency-name: pymupdf
         versions: [">=2"]
 
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      # Tools that never reach the visitor, in one request
+      development:
+        dependency-type: development
+    ignore:
+      # Has to match the browser wheel of PyMuPDF, see web/scripts/fetch-engine.mjs
+      - dependency-name: pyodide
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
