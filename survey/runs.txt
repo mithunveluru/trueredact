@@ -1,2 +1,4 @@
 2026-12-26 06:24 UTC, fdae671, locked, start, 530 files, engine from this repository
 2026-12-26 06:24 UTC, fdae671, locked, end, leak 322 (damaged in file 10, exact 283, missed 7, near text 7, only uncertain 9, wrong text 6); clean 158 (needless uncertain 9, right 149); uncertain 50 (false alarm 3, right 47)
+2026-12-26 06:55 UTC, 8723aad, locked fixed copies, start
+2026-12-26 06:57 UTC, 8723aad, locked fixed copies, end, 322 leaks: fixed 305, manual spot 8, no new file 9, crashed 0, no problem 290, hidden text left 12, other text changed 0, page looks different 3, old version left 0
