@@ -15,7 +15,7 @@ import pymupdf
 from .geometry import BBox, intersect, union
 from .models import ALIKE
 from .order import display_list
-from .visibility import Visibility
+from .visibility import SEAMLESS, Visibility
 
 _SCALE = 2.0
 _MAX_PIXELS = 6_000_000
@@ -87,6 +87,7 @@ class PagePixels:
         self._coloured: tuple | None = None
         self._sight: Visibility | None = None
         self._shapes: tuple | None = None
+        self._thick: tuple | None = None
         box = doc.load_page(self._index).cropbox
         self.size = box.width, box.height
 
@@ -117,7 +118,7 @@ class PagePixels:
     def release(self) -> None:
         """Forget the pictures. A long document would otherwise keep one per page."""
         self._with = self._without = self._coloured = self._sight = None
-        self._shapes = None
+        self._shapes = self._thick = None
 
     def _draw(
         self, page: pymupdf.Page, colorspace=pymupdf.csGRAY, area: BBox | None = None
@@ -209,6 +210,32 @@ class PagePixels:
         look = self.look(box)
         if look is None and intersect(box, (0.0, 0.0, *self.size)):
             look = self._judge(self.sight.enlarged(box) or None)
+        return look is not None and look[0]
+
+    def contrasts(self, boxes: list[BBox]) -> list[int | None]:
+        """The contrast in each box where thin lines are drawn at least a point wide.
+        None where it cannot be judged."""
+        if self._thick is None:
+            try:
+                width, height = self.size
+                size = max(width * height, 1.0)
+                scale = min(_SCALE, (_MAX_PIXELS / size) ** 0.5)
+                drawn = self.sight.with_thick_lines(scale)
+                self._thick = (
+                    *(drawn.samples, drawn.width, drawn.height, drawn.stride),
+                    *(scale, drawn.x, drawn.y),
+                )
+            except Exception:  # noqa: BLE001 - no picture means no opinion
+                self._thick = ()
+        found = (self._rows(self._thick, box) for box in boxes)
+        return [
+            None if rows is None else max(map(max, rows)) - min(map(min, rows))
+            for rows in found
+        ]
+
+    def is_closed(self, box: BBox) -> bool:
+        """Is there nothing to see here even from very close?"""
+        look = self._judge(self.sight.enlarged(box, SEAMLESS) or None)
         return look is not None and look[0]
 
     def on_page(self, box: BBox) -> bool:

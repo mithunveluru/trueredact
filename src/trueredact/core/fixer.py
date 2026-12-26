@@ -83,6 +83,7 @@ from .pictures import (
     Blanked,
     Used,
     forget,
+    hidden_in,
     old_left,
     replaced,
     showing_below,
@@ -533,7 +534,17 @@ def _clean_page(
         ],
     )
     blank += stacked
-    original = Used(doc).by(page) if blank else None
+    copied: list[BBox] = []
+    if pictures:
+        # Whatever else covers a picture, such as a pattern or a hundred lines
+        for name, finding in findings.items():
+            places = [
+                x
+                for x in _letter_places(finding, margin=True)
+                if not any(coverage(x, area) > 0.99 for area in blank)
+            ]
+            (copied if _is_copy(name) else blank).extend(hidden_in(page, places))
+    original = Used(doc).by(page) if blank or copied else None
     owner: dict[int, str] = {}
     numbers: set[int] = set()
     looks: list[BBox] = []
@@ -574,7 +585,7 @@ def _clean_page(
     old = Blanked()
     if original:
         before = Used(doc).by(page)
-        page = _blank_pictures(doc, page, blank, stacked)
+        page = _blank_pictures(doc, page, blank + copied, stacked)
         old = replaced(doc, original, before, Used(doc).by(page))
     painted = _finish_marks(page, findings, kept)
     objects |= _drop_links(doc, page, findings)
@@ -587,7 +598,7 @@ def _clean_page(
         silent,
         objects,
         nameless,
-        blank,
+        blank + copied,
         old,
     )
 
@@ -932,6 +943,20 @@ def _below_picture(finding: Finding, pictures: list[ImageBox]) -> list[BBox]:
                 )
             )
     return areas
+
+
+def _letter_places(finding: Finding, margin: bool = False) -> list[BBox]:
+    """Where the letters of a finding are, as far as its plain covers go. Recognised
+    words sit loosely on a scan, so to blank it a margin is added."""
+    places = []
+    plain = [] if finding.shape is None or finding.shape.region else finding.covers
+    for x0, y0, x1, y1 in (c.bbox for c in finding.covered):
+        wide, high = ((y1 - y0) / 3, (y1 - y0) / 4) if margin else (0.0, 0.0)
+        box = (x0 - wide, y0 - high, x1 + wide, y1 + high)
+        parts = [part for cover in plain if (part := intersect(box, cover))]
+        # Of a cover made of many lines only those are known that were needed to tell
+        places.append(union(parts) if 0 < len(parts) < 3 else box)
+    return places
 
 
 def _hidden_picture_areas(finding: Finding, pictures: list[ImageBox]) -> list[BBox]:
@@ -2260,6 +2285,11 @@ def _attempt(
                         failed |= here
                     if repeated:
                         showing.add(number)
+                if content.images and hidden_in(
+                    after[number],
+                    [x for f in pages[number].values() for x in _letter_places(f)],
+                ):
+                    failed |= here
         if failed:
             raise _CannotFix(failed)
         if marks_left:

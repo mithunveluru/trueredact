@@ -105,6 +105,10 @@ _SOME_LOST = 0.12
 """The same for a letter with another one painted across it. The ink of the later letter
 does show, so little is left to notice that the earlier one does not."""
 
+_FADED = 0.6
+"""Share of the contrast of the other words below which a word on a scan with something
+painted over it gets a look from very close."""
+
 _LEAST, _MOST = 0.35, 2.1
 """How far the look of a recognised word may be from the usual one of its page. On some
 sixty scans, tilted and dusty ones too, all shown words were between 0.4 and 1.9."""
@@ -850,6 +854,57 @@ class _Page:
                 below.add(id(letter))
         if below and pixels:
             self._judge_words(below, pixels)
+            self._look_through_lines(below, pixels)
+
+    def _look_through_lines(self, below: set[int], pixels: Pixels) -> None:
+        """Many thin lines over a scan are solid, but where they meet the drawn page has
+        a pale seam, and in it the letters of the scan still look like themselves."""
+        letters = [
+            x
+            for x in self.letters
+            if id(x) in below and not x.state and _invisible(x.span)
+        ]
+        crossed = [x for x in letters if self._is_scan_painted_over(x)]
+        if not crossed:
+            return
+        self.spend(10 * len(letters))
+        known = pixels.contrasts([x.char.bbox for x in letters])
+        usual = max((c for c in known if c is not None), default=0)
+        crossed_ids = {id(x) for x in crossed}
+        for x, contrast in zip(letters, known, strict=True):
+            if id(x) not in crossed_ids or contrast is None:
+                continue
+            if contrast < _FADED * usual or contrast <= _SAME_GREY:
+                self.spend(500)
+                if pixels.is_closed(x.char.bbox):
+                    x.state, x.share = _FLAT_PICTURE, 1.0
+                elif contrast <= _SAME_GREY:
+                    x.state, x.share = _VEILED, 1.0
+        for word in self.words:
+            if len(word) == 2 and all(x.state == _FLAT_PICTURE for x in word):
+                for x in word:
+                    x.short = True
+
+    def _is_scan_painted_over(self, letter: _Letter) -> bool:
+        box = letter.char.bbox
+        pictures = [
+            self.images[i].paint_order
+            for cell in self.image_grid.lists(box)
+            for i in cell
+            if not self.images[i].gradient
+            and coverage(box, self.images[i].bbox) >= COVERED
+        ]
+        lowest = min((order for order in pictures if order is not None), default=None)
+        if lowest is None:
+            return False
+        for cell in self._drawings.lists(box):
+            for other in reversed(cell):
+                self.spend()
+                if other <= lowest:
+                    break
+                if intersect(box, self.page.painted[other]):
+                    return True
+        return False
 
     def _judge_words(self, below: set[int], pixels: Pixels) -> None:
         """Something to see at the spot of a letter is no proof that it is the letter.

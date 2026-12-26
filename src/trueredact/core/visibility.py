@@ -46,6 +46,9 @@ _SCALES = (2.0, 4.0, 8.0, 16.0, 32.0, 64.0)
 _SOLID = 128
 """Out of 255: from where a pixel is mostly ink."""
 
+SEAMLESS = 4 * _TALL
+"""Pixels from which strokes side by side leave no pale seam between them."""
+
 _NO_CHANGE = 20
 """Out of 255, in the strongest of the three colours. Ink that changes a pixel by no more
 than this cannot be told from what lies behind it. White on cream paper differs by 20 to
@@ -282,9 +285,9 @@ class Visibility:
             _mupdf.fz_close_device(device)
         return pymupdf.Pixmap("raw", paper)
 
-    def enlarged(self, box: BBox) -> list[bytes]:
+    def enlarged(self, box: BBox, tall: float = _TALL) -> list[bytes]:
         """The rows of pixels in a very small box, in grey, drawn large."""
-        scale = _TALL / max(_side(box), 1e-3)
+        scale = tall / max(_side(box), 1e-3)
         turned = pymupdf.Rect(box) * ~self._turn
         with self._lock:
             pixmap = self._shown.get_pixmap(
@@ -295,6 +298,19 @@ class Visibility:
             )
         width, data = pixmap.stride, pixmap.samples
         return [data[i : i + width] for i in range(0, len(data), width)]
+
+    def with_thick_lines(self, scale: float) -> pymupdf.Pixmap:
+        """The page in grey with no line thinner than some programs draw it."""
+        with self._lock:
+            pymupdf.TOOLS.set_graphics_min_line_width(_HAIRLINE * scale)
+            try:
+                return self._shown.get_pixmap(
+                    matrix=self._turn * pymupdf.Matrix(scale, scale),
+                    colorspace=pymupdf.csGRAY,
+                    alpha=0,
+                )
+            finally:
+                pymupdf.TOOLS.set_graphics_min_line_width(0.0)
 
     def whole(self) -> _Part:
         """The page in small, enough to see where nothing is wrong."""
@@ -375,7 +391,7 @@ class Visibility:
         page has no ink for it at all. The doubtful ones get a close look anyway."""
         shares: list[float | None] = [0.0] * len(boxes)
         close = sorted({*self.suspects(boxes), *doubtful, *self._without_ink(boxes)})
-        for tall in (_TALL, 4 * _TALL):
+        for tall in (_TALL, SEAMLESS):
             # Strokes side by side leave a pale seam, unless there are pixels enough
             seen = self._look_closely([boxes[i] for i in close], tall)
             for i, share in zip(close, seen, strict=True):

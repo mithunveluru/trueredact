@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 import pymupdf
 import pymupdf.mupdf as _mupdf
 
-from .geometry import BBox
+from .geometry import BBox, intersect
+from .order import display_list
 from .workload import too_much
 
 _NAME = re.compile(rb"/([^\0\s/()<>\[\]{}%]+)")
@@ -291,11 +292,13 @@ class _Painted(_mupdf.FzDevice2):
         self._areas = areas
         self._tiles: list[tuple] = []
         self.found: list[tuple[_mupdf.FzImage, tuple[float, ...], list[BBox]]] = []
+        self.masks: list[bool] = []
+        """For each picture found: does it only say where some paint goes?"""
         self.repeated = False
         """Is a picture there that is large enough for the words and that the page shows
         again beside it?"""
 
-    def _note(self, image, ctm) -> None:
+    def _note(self, image, ctm, mask: bool = True) -> None:
         box = _box(_mupdf.ll_fz_transform_rect(_mupdf.fz_unit_rect, ctm))
         if self._tiles:
             here = [a for a in self._areas if _touch(a, self._tiles[-1])]
@@ -308,9 +311,10 @@ class _Painted(_mupdf.FzDevice2):
         if here:
             kept = _mupdf.FzImage(_mupdf.ll_fz_keep_image(image))
             self.found.append((kept, tuple(getattr(ctm, k) for k in "abcdef"), here))
+            self.masks.append(mask)
 
     def fill_image(self, ctx, image, ctm, *_) -> None:
-        self._note(image, ctm)
+        self._note(image, ctm, False)
 
     def fill_image_mask(self, ctx, image, ctm, *_) -> None:
         self._note(image, ctm)
@@ -368,6 +372,78 @@ def showing_below(page: pymupdf.Page, areas: list[BBox]) -> list[BBox]:
         if any(not _is_even(image, matrix, area) for image, matrix in here[:-1]):
             below.append(area)
     return below
+
+
+_ALIKE, _CLEAR = 0.8, 0.5
+"""How much the page has to look like a picture, and how much of the contrast has to be
+left, for people to see what the picture shows."""
+_CLOSE = 3.0
+"""Dots for each point of the page."""
+_MAX_DOTS = 500_000
+
+
+def hidden_in(page: pymupdf.Page, areas: Iterable[BBox]) -> list[BBox]:
+    """The areas where a picture has something to see that the page does not show, since
+    something lies over it or it is cut off there. Whatever the reason, everybody who
+    takes the picture out of the file has it."""
+    areas = list(dict.fromkeys(areas))
+    painted = _painted(page, areas)
+    hidden: dict[BBox, None] = {}
+    shown = None
+    for (image, matrix, here), mask in zip(painted.found, painted.masks, strict=True):
+        for area in here:
+            if area in hidden or _is_even(image, matrix, area):
+                continue
+            shown = shown or display_list(page)
+            if not _is_on_view(page, shown, image, matrix, mask, area):
+                hidden[area] = None
+    return list(hidden)
+
+
+def _is_on_view(page, shown, image, matrix, mask: bool, area: BBox) -> bool:
+    """Does the page look like this picture here?"""
+    x0, y0, x1, y1 = area
+    width, height = page.cropbox.width, page.cropbox.height
+    if x0 < -0.5 or y0 < -0.5 or x1 > width + 0.5 or y1 > height + 0.5:
+        return False
+    inside = intersect(area, (0.0, 0.0, width, height))
+    if inside is None:
+        return False
+    size = (x1 - x0) * (y1 - y0)
+    scale = min(_CLOSE, (_MAX_DOTS / max(size, 1e-6)) ** 0.5)
+    # Many programs draw the thinnest line one dot wide, so a hatch can be solid there
+    pymupdf.TOOLS.set_graphics_min_line_width(scale)
+    try:
+        seen = shown.get_pixmap(
+            matrix=page.derotation_matrix * pymupdf.Matrix(scale, scale),
+            colorspace=pymupdf.csGRAY,
+            alpha=0,
+            clip=pymupdf.Rect(inside) * page.rotation_matrix,
+        )
+    finally:
+        pymupdf.TOOLS.set_graphics_min_line_width(0.0)
+    paper = pymupdf.Pixmap(pymupdf.csGRAY, seen.irect, False)
+    paper.clear_with(255)
+    device = _mupdf.fz_new_draw_device(_mupdf.FzMatrix(), paper.this)
+    where, how = _mupdf.FzMatrix(*(v * scale for v in matrix)), _mupdf.FzColorParams()
+    if mask:
+        black = _mupdf.new_floats(1)
+        _mupdf.floats_setitem(black, 0, 0.0)
+        _mupdf.fz_fill_image_mask(
+            device, image, where, pymupdf.csGRAY.this, black, 1.0, how
+        )
+        _mupdf.delete_floats(black)
+    else:
+        _mupdf.fz_fill_image(device, image, where, 1.0, how)
+    _mupdf.fz_close_device(device)
+    a, b = paper.samples, seen.samples
+    mean_a, mean_b = sum(a) / len(a), sum(b) / len(b)
+    spread_a = sum((v - mean_a) ** 2 for v in a)
+    spread_b = sum((v - mean_b) ** 2 for v in b)
+    if not spread_a or spread_b < _CLEAR**2 * spread_a:
+        return not spread_a
+    together = sum((v - mean_a) * (w - mean_b) for v, w in zip(a, b, strict=True))
+    return abs(together) >= _ALIKE * (spread_a * spread_b) ** 0.5
 
 
 def _is_even(image, matrix: tuple[float, ...], area: BBox) -> bool:
