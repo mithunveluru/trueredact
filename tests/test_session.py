@@ -295,3 +295,15 @@ def test_a_fix_tells_how_far_it_is():
     shares = [d / total for d, total in calls]
     assert shares == sorted(shares), "it never goes back"
     assert len(calls) >= 2 * 7
+
+
+def test_a_file_behind_a_paperclip_is_named_before_and_after_a_fix():
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    doc[0].add_file_annot((300, 200), b"hello", "notes.txt")
+    assert doc.embfile_count() == 0, "the list of attached files does not have it"
+    result = scan(doc.tobytes())
+    assert "attachments" in result["not_checked"]
+    assert "attachments" not in scan(fx.fake_redacted())["not_checked"]
+    answer = open_session(doc.tobytes()).fix([])
+    assert answer["ok"]
+    assert "attachments" in scan(answer["data"])["not_checked"]

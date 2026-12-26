@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 import pymupdf
 
+from .core.attachments import has_attachments
 from .core.detector import detect_page
 from .core.extractor import extract_page, read_letters
 from .core.fixer import FixedCopy, Progress, make_fixed_copy, readable_text
@@ -203,7 +204,7 @@ class Session:
         codes = []
         if self._saw_pictures or not complete:
             codes.append("pictures")
-        if self._doc.embfile_count():
+        if has_attachments(self._doc):
             codes.append("attachments")
         details = {
             k: v for k, v in (self._doc.metadata or {}).items() if k not in _TECHNICAL
