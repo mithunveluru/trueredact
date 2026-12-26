@@ -121,6 +121,10 @@ export function Fixed(props: {
             {t('result.another')}
           </button>
         </div>
+        {/* About what the new file still tells, so it stands with the answer. */}
+        {fix.notes.includes('letter_order') && (
+          <p className="trace">{t('fixed.note.letter_order')}</p>
+        )}
       </div>
       {spot && (
         <div className="compare">
@@ -159,9 +163,11 @@ export function Fixed(props: {
         </ul>
         <div className="small-print">
           <p>{t('fixed.gaps')}</p>
-          {fix.notes.map((code) => (
-            <p key={code}>{t(`fixed.note.${code}`)}</p>
-          ))}
+          {fix.notes
+            .filter((code) => code !== 'letter_order')
+            .map((code) => (
+              <p key={code}>{t(`fixed.note.${code}`)}</p>
+            ))}
           {result.not_checked.includes('attachments') && <p>{t('fixed.attachments')}</p>}
           <p>
             {t('fixed.still_check', {

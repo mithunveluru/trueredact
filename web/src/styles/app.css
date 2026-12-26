@@ -173,6 +173,11 @@ h2 {
   text-wrap: pretty;
 }
 
+.trace {
+  max-width: 60ch;
+  margin-block-start: 1.25rem;
+}
+
 .small-print {
   max-width: 60ch;
   color: var(--quiet);

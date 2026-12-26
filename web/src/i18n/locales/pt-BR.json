@@ -182,6 +182,7 @@
   "fixed.attachments": "Os arquivos anexados nunca foram abertos.",
   "fixed.note.signature": "Este PDF estava assinado. A assinatura não corresponde mais à cópia corrigida.",
   "fixed.note.marks_left": "Algumas marcas de remoção não tinham texto embaixo. Elas continuam lá como marcas.",
+  "fixed.note.letter_order": "Um pequeno vestígio pode ficar: uma fonte do arquivo numera as letras na ordem em que apareceram pela primeira vez. Isso pode dar uma pista de algumas letras do texto removido. Para evitar, apague as palavras no programa de onde veio o arquivo e exporte de novo.",
   "problem.not_pdf.title": "Este arquivo não é um PDF",
   "problem.not_pdf.body": "Escolha um arquivo que termine em .pdf. Se for um documento ou uma imagem, exporte como PDF primeiro.",
   "problem.not_pdf.renamed": "{file} tem o nome .pdf, mas por dentro é outra coisa, como uma imagem. Abra-o no programa de onde ele veio e exporte como PDF.",

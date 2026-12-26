@@ -172,6 +172,7 @@
   "fixed.attachments": "Attached files were never opened.",
   "fixed.note.signature": "This PDF was signed. The signature no longer matches the fixed copy.",
   "fixed.note.marks_left": "Some removal marks had no text under them. They are still there as marks.",
+  "fixed.note.letter_order": "A small trace can remain: a font in the file numbers the letters in the order in which they first came up. That can hint at some letters of the removed text. To avoid it, remove the words in the program the file came from and export it again.",
   "problem.not_pdf.title": "This file is not a PDF",
   "problem.not_pdf.body": "Choose a file that ends in .pdf. If it is a document or a picture, export it as a PDF first.",
   "problem.not_pdf.renamed": "{file} is named .pdf, but it is something else inside, such as a picture. Open it in the program it came from and export it as a PDF.",

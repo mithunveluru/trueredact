@@ -67,7 +67,7 @@ export type ReasonCode = 'unsearchable_font' | 'unreadable_object' | 'too_heavy'
 
 export type LeftCode = 'uncovered' | 'ordinary' | 'undecided' | 'picture'
 
-export type NoteCode = 'signature' | 'marks_left'
+export type NoteCode = 'signature' | 'marks_left' | 'letter_order'
 
 export interface FixReport {
   ok: boolean

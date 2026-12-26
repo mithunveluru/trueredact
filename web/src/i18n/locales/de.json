@@ -172,6 +172,7 @@
   "fixed.attachments": "Angehängte Dateien wurden nie geöffnet.",
   "fixed.note.signature": "Dieses PDF war signiert. Die Signatur passt nicht mehr zur korrigierten Kopie.",
   "fixed.note.marks_left": "Unter einigen Markierungen zum Entfernen war kein Text. Sie sind noch als Markierungen da.",
+  "fixed.note.letter_order": "Eine kleine Spur kann bleiben: Eine Schrift in der Datei nummeriert die Buchstaben in der Reihenfolge, in der sie zuerst vorkamen. Das kann auf einige Buchstaben des entfernten Textes hindeuten. Um das zu vermeiden, löschen Sie die Wörter in dem Programm, aus dem die Datei stammt, und exportieren Sie die Datei neu.",
   "problem.not_pdf.title": "Diese Datei ist kein PDF",
   "problem.not_pdf.body": "Wählen Sie eine Datei, die auf .pdf endet. Ein Dokument oder Bild müssen Sie zuerst als PDF exportieren.",
   "problem.not_pdf.renamed": "{file} heißt zwar .pdf, enthält aber etwas anderes, zum Beispiel ein Bild. Öffnen Sie die Datei im Programm, aus dem sie stammt, und exportieren Sie sie als PDF.",

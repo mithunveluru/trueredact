@@ -234,3 +234,22 @@ test('the check after a fix says what was searched', async ({ page }) => {
   )
   await expect(page.locator('.elsewhere')).toHaveCount(0)
 })
+
+test('a font that still hints at removed letters is told with the answer', async ({ page }) => {
+  const trace = page.locator('.answer .trace')
+  await page.goto('./')
+  await checked(page, pdf('real-libreoffice-part'))
+  await primary(page).click()
+  await expect(view(page, 'fixed')).toBeVisible()
+  await expect(trace).toContainText('That can hint at some letters of the removed text.')
+  await expect(trace).toContainText('remove the words in the program the file came from')
+  // The words are gone, so this is no failure.
+  await expect(page.locator('.fixed')).toHaveAttribute('data-verdict', 'clean')
+  await inEveryLook(page, 'letter order')
+  await fitsInEveryLanguage(page, 'letter order')
+  await page.locator('.answer .actions .button').last().click()
+  await checked(page, 'public/example.pdf')
+  await primary(page).click()
+  await expect(view(page, 'fixed')).toBeVisible()
+  await expect(trace).toHaveCount(0)
+})

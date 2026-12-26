@@ -182,6 +182,7 @@
   "fixed.attachments": "Les fichiers joints n’ont jamais été ouverts.",
   "fixed.note.signature": "Ce PDF était signé. La signature ne correspond plus à la copie corrigée.",
   "fixed.note.marks_left": "Certaines marques de suppression n’avaient pas de texte dessous. Elles sont toujours là.",
+  "fixed.note.letter_order": "Une petite trace peut rester : une police du fichier numérote les lettres dans l’ordre où elles sont apparues. Cela peut donner un indice sur certaines lettres du texte retiré. Pour l’éviter, supprimez les mots dans le programme d’où vient le fichier et exportez-le de nouveau.",
   "problem.not_pdf.title": "Ce fichier n’est pas un PDF",
   "problem.not_pdf.body": "Choisissez un fichier qui se termine par .pdf. Si c’est un document ou une image, exportez-le d’abord en PDF.",
   "problem.not_pdf.renamed": "{file} porte le nom .pdf, mais contient autre chose, par exemple une image. Ouvrez-le dans le programme d’où il vient et exportez-le en PDF.",
