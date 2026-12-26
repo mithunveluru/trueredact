@@ -191,9 +191,6 @@ def _render_finding(finding: Finding) -> list[str]:
             else "text in question"
         )
         lines.append(f"        {caption}: {finding.recovered_text!r}")
-    if finding.shape is not None:
-        x0, y0, x1, y1 = finding.shape.bbox
-        lines.append(f"        region: ({x0:.1f}, {y0:.1f}) to ({x1:.1f}, {y1:.1f})")
     return lines
 
 
@@ -493,7 +490,7 @@ _BY_HAND = (
 _CHECKS = {
     "rescan": "A new check finds no hidden text in the fixed places",
     "text_gone": "We searched the file for the removed words and found none left",
-    "neighbours_kept": "All other text is still there",
+    "neighbours_kept": "All other text on the pages is still there",
 }
 _SEARCHED = "We searched the file for the removed words and "
 _ONLY_UNCOVERED = _SEARCHED + "found them only where they are uncovered"

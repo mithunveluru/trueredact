@@ -508,7 +508,20 @@ def test_a_transparent_stamp_over_text_hides_nothing():
 
 
 def test_recognised_text_under_its_own_scan_is_not_hidden():
-    assert answer(under_picture("scan", render_mode=3)) == []
+    seen, doc = pymupdf.open(), pymupdf.open()
+    seen.new_page(width=400, height=300).insert_text(
+        (50, 60), "John Smith", fontsize=12
+    )
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((50, 60), "John Smith", fontsize=12, render_mode=3)
+    page.insert_image(page.rect, pixmap=seen[0].get_pixmap(dpi=200))
+    assert answer(doc.tobytes()) == []
+
+
+def test_recognised_text_under_dots_that_do_not_show_it_is_uncertain():
+    assert answer(under_picture("scan", render_mode=3)) == [
+        ("image_over", "John Smith")
+    ]
 
 
 def test_recognised_text_where_the_scan_is_blacked_out_is_a_leak():

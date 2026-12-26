@@ -110,7 +110,7 @@ _LEAST, _MOST = 0.35, 2.1
 sixty scans, tilted and dusty ones too, all shown words were between 0.4 and 1.9."""
 
 _FEW_WORDS = 8
-"""With fewer words nobody knows what is usual."""
+"""With fewer words nobody knows what is usual, so each has to look like its letters."""
 
 _LIKE, _FEW_ALIKE, UNLIKE = 0.4, 0.7, 0.25
 """How much the page has to look like a word to show it, the same for one or two
@@ -982,6 +982,12 @@ class _Page:
                 ink, along, across = look
                 looks.append(((ink, along / len(letters), across), letters))
         if len(looks) < _FEW_WORDS:
+            for box, letters in found:
+                self.spend(200)
+                if (pixels.likeness(box) or 0.0) < ALIKE:
+                    for x in letters:
+                        if x.state != _FLAT_PICTURE:
+                            x.state, x.share = _PICTURE, 1.0
             return
         usual = [median(look[n] for look, _ in looks) for n in range(3)]
         for look, letters in looks:
@@ -1952,18 +1958,6 @@ def _group(pieces: list[_Piece]) -> list[list[_Piece]]:
     return list(groups.values())
 
 
-def _describe(shape: ShapeObject) -> str:
-    fill = shape.fill_color
-    rgb = (
-        "unfilled"
-        if fill is None
-        else f"rgb({fill[0]:.2f}, {fill[1]:.2f}, {fill[2]:.2f})"
-    )
-    alpha = 1.0 if shape.alpha is None else shape.alpha
-    blend = "" if shape.blend == "Normal" else f", blend mode {shape.blend}"
-    return f"fill {rgb}, opacity {alpha:.2f}{blend}"
-
-
 def _finding(group: list[_Piece], page: _Page) -> Finding:
     first = group[0]
     letters = [x for piece in group for x in piece.letters]
@@ -1980,18 +1974,18 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         covers = [shape.bbox]
     marked = any(page.covers[i].shape is None for i in used)
     low, high = min(x.share for x in letters), max(x.share for x in letters)
-    what = f"{len(letters)} character(s)"
-    by = f"an opaque shape ({_describe(shape)})" if shape is not None else "a picture"
+    what = f"{len(letters)} character{'s' if len(letters) > 1 else ''}"
+    by = "a solid box" if shape is not None else "a picture"
     verdict, code = Verdict.UNCERTAIN, _CODES.get(first.kind, "covered")
     if first.kind == _HIDDEN and first.repeated:
         code = "repeated"
         reason = (
-            f"{what} painted before {by} are covered, but the same text can also be read "
+            f"{what} under {by} are covered, but the same text can also be read "
             f"elsewhere on this page, so it may not be a secret"
         )
     elif first.kind == _HIDDEN and first.label:
         reason = (
-            f"{what} painted before {by} are covered, but they were printed on an "
+            f"{what} under {by} are covered, but they were printed on an "
             f"earlier box of the same colour, so they may only be the label of that box"
         )
     elif first.kind == _HIDDEN:
@@ -2000,7 +1994,7 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
             reason = (
                 f"{what} are in the file but change nothing on the page as it is drawn: "
                 f"something covers them, or what lies behind them has the same colour. "
-                f"They are still extractable"
+                f"Anyone can still copy them"
             )
         elif marked and not shapes:
             code = "redact_mark"
@@ -2011,18 +2005,18 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         elif not used and (shape is not None or not _under_picture(first, page)):
             reason = (
                 f"{what} have the same colour as what lies behind them or are drawn "
-                f"invisibly, so they cannot be seen, and are still extractable"
+                f"invisibly, so they cannot be seen, but anyone can copy them"
             )
         else:
             invisible = sum(x.span.render_mode == 3 for x in letters)
             note = (
-                f"; {invisible} of them use invisible render mode but remain extractable"
+                f". {invisible} of them were printed invisibly and can be copied too"
                 if invisible
                 else ""
             )
             reason = (
-                f"{what} painted before {by} that covers {low:.0%}-{high:.0%} of each, "
-                f"and whose text is still extractable{note}"
+                f"{what} under {by} are still in the file, and anyone can copy "
+                f"them{note}"
             )
     elif first.kind == _PARTLY:
         reason = (
@@ -2036,8 +2030,8 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         )
     elif first.kind == _ORDER:
         reason = (
-            f"{what} share a paint-order index with the shape covering them, so which "
-            f"was drawn first cannot be established"
+            f"{what} and the box over them have the same place in the drawing order, so "
+            f"which of them is on top cannot be established"
         )
     elif first.kind == _BLEND:
         reason = f"{what} lie under a shape whose blending could not be worked out"
@@ -2063,9 +2057,9 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         )
     else:
         reason = (
-            f"{what} lie under a raster image. A scan with its recognised text below the "
+            f"{what} lie under a picture. A scan with its recognised text below the "
             f"picture looks the same in the file, so the paint order does not prove that "
-            f"the image hides this text"
+            f"the picture hides this text"
         )
     return Finding(
         page_number=page.page.page_number,

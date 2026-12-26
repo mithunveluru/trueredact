@@ -198,7 +198,7 @@ def test_invisible_render_mode_text_is_still_a_leak():
     content = page(spans=[span(render_mode=3)], shapes=[shape()])
     (finding,) = detect_page(content)
     assert finding.verdict is Verdict.FAKE_REDACTION
-    assert "invisible render mode" in finding.reason
+    assert "printed invisibly" in finding.reason
 
 
 def test_multiple_spans_under_one_shape_produce_one_finding():

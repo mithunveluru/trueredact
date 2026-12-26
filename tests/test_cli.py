@@ -839,7 +839,7 @@ def test_fix_writes_a_copy_without_the_hidden_text(leaky, tmp_path, capsys):
     for check in (
         "A new check finds no hidden text in the fixed places",
         "We searched the file for the removed words and found none left",
-        "All other text is still there",
+        "All other text on the pages is still there",
     ):
         assert f"passed  {check}" in out
     assert "names that were never covered" in out

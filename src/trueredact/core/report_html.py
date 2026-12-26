@@ -111,36 +111,12 @@ def _overlay_style(page: pymupdf.Page, bbox) -> str:
 
 def _spans_table(finding: Finding) -> str:
     rows = "".join(
-        f"<tr><td>{_esc(span.text)}</td>"
-        f"<td class='num'>{span.coverage:.0%}</td>"
-        f"<td class='num'>{span.paint_order}</td>"
-        f"<td class='num'>{span.render_mode}</td></tr>"
+        f"<tr><td>{_esc(span.text)}</td><td class='num'>{span.coverage:.0%}</td></tr>"
         for span in finding.covered
     )
     return (
-        "<table><thead><tr><th>hidden text</th><th>covered</th>"
-        "<th>painted at</th><th>render mode</th></tr></thead>"
+        "<table><thead><tr><th>hidden text</th><th>covered</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
-    )
-
-
-def _shape_facts(finding: Finding) -> str:
-    shape = finding.shape
-    if shape is None:
-        return ""
-    fill = shape.fill_color
-    fill_text = (
-        "none" if fill is None else f"rgb({fill[0]:.2f}, {fill[1]:.2f}, {fill[2]:.2f})"
-    )
-    alpha = 1.0 if shape.alpha is None else shape.alpha
-    region = ", ".join(f"{v:.1f}" for v in shape.bbox)
-    return (
-        "<p class='legend'>"
-        f"<span>region ({region})</span>"
-        f"<span>fill {fill_text}</span>"
-        f"<span>opacity {alpha:.2f}</span>"
-        f"<span>painted at {shape.paint_order}</span>"
-        "</p>"
     )
 
 
@@ -197,7 +173,6 @@ def _leak_card(
         parts.append(f"<p class='reason'>{_esc(finding.reason)}</p>")
         if finding.recovered_text:
             parts.append(f"<p class='secret'>{_esc(finding.recovered_text)}</p>")
-        parts.append(_shape_facts(finding))
         if finding.covered:
             parts.append(_spans_table(finding))
 

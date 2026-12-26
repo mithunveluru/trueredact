@@ -146,9 +146,8 @@ published one there.
 $ trueredact scan letter.pdf
 scanned letter.pdf (1 page(s))
 
-LEAK  page 1: 14 character(s) painted before an opaque shape (fill rgb(0.00, 0.00, 0.00), opacity 1.00) that covers 100%-100% of each, and whose text is still extractable
+LEAK  page 1: 14 characters under a solid box are still in the file, and anyone can copy them
         hidden text: 'SECRET-DATA-42'
-        region: (45.0, 45.0) to (250.0, 68.0)
 
 FAKE REDACTION FOUND: 1 on page(s) 1. The text above is still in the file.
 0 page(s) clean

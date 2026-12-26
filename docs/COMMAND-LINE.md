@@ -47,7 +47,7 @@ removed from 1 place(s):
 checked the new copy:
   passed  A new check finds no hidden text in the fixed places
   passed  We searched the file for the removed words and found none left
-  passed  All other text is still there
+  passed  All other text on the pages is still there
 
 Still check yourself: names that were never covered.
 wrote letter-fixed.pdf
@@ -125,7 +125,7 @@ does not mean that the file has nothing private in it, see [LIMITS.md](LIMITS.md
     {
       "page_number": 1,
       "verdict": "fake_redaction",
-      "reason": "14 character(s) painted before an opaque shape ...",
+      "reason": "14 characters under a solid box are still in the file ...",
       "recovered_text": "SECRET-DATA-42",
       "shape": {
         "bbox": [45.0, 45.0, 250.0, 68.0],

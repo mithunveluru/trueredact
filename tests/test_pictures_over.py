@@ -310,7 +310,7 @@ def test_a_very_short_name_in_a_blackened_scan(monkeypatch, name, verdict):
     assert [(f["verdict"], f["text"]) for f in found] == [(verdict, name)]
 
 
-def recognised(change):
+def recognised(change, lines=(0, 1, 2, 3, 4)):
     """Like `scanned`, but with the kind of font that recognition programs write: every
     letter is half as wide as high and has no shape."""
     pixmap = written()[0].get_pixmap(matrix=pymupdf.Matrix(3, 3))
@@ -341,6 +341,7 @@ def recognised(change):
         f"BT /G 11 Tf 3 Tr {100 * (x1 - x0) / (len(word) * 5.5)} Tz "
         f"1 0 0 1 {x0} {303 - y1} Tm ({word}) Tj ET"
         for x0, _, x1, y1, word, *_ in written()[0].get_text("words")
+        if round((y1 - TOP) / STEP) in lines
     ]
     doc.update_stream(text, "\n".join(words).encode())
     paint = " ".join(f"{xref} 0 R" for xref in (*page.get_contents(), text))
@@ -379,6 +380,23 @@ def test_a_covered_name_in_a_font_without_shapes_is_not_clean(filled):
     data = recognised(by_dot(FILLED[filled]))
     assert set(NAME.split()) <= set(told(data).split())
     assert_gone(data)
+
+
+@pytest.mark.parametrize("filled", FILLED)
+def test_too_few_recognised_words_to_compare_are_not_clean(filled):
+    """Nobody knows how words usually look on a page with a handful of them."""
+    data = recognised(by_dot(FILLED[filled]), lines=[1])
+    assert set(NAME.split()) <= set(told(data).split())
+    assert_gone(data)
+
+
+def test_a_few_recognised_words_with_shapes_stay_clean():
+    doc = written(3)
+    pixmap = written()[0].get_pixmap(matrix=pymupdf.Matrix(3, 3))
+    doc[0].add_redact_annot(pymupdf.Rect(0, TOP + 10, 420, 300))
+    doc[0].apply_redactions()
+    doc[0].insert_image(doc[0].rect, pixmap=pixmap, overlay=False)
+    assert scan(doc.tobytes())[1] == []
 
 
 def test_a_scan_with_a_font_without_shapes_stays_clean():
