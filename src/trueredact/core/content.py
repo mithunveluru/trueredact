@@ -8,10 +8,12 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
-from .words import BLOCKS
+from .exempt import COLLECTIONS, DATE, DATE_KEYS
+from .words import BLOCKS, RawText
 
 _TOKEN = re.compile(
-    rb"(?P<gap>[\x00\t\n\f\r ]+|%[^\r\n]*)"
+    rb"(?P<gap>[\x00\t\n\f\r ]+)"
+    rb"|(?P<comment>%[^\r\n]*)"
     rb"|(?P<hex><[0-9A-Fa-f\x00\t\n\f\r ]*>)"
     rb"|(?P<mark><<|>>|[\[\]{}<>)])"
     rb"|(?P<string>\()"
@@ -28,7 +30,7 @@ Token = tuple[str, int, int]
 """Kind, start and end."""
 
 
-def tokens(data: bytes, at: int = 0) -> Iterator[Token]:
+def tokens(data: bytes, at: int = 0, comments: bool = False) -> Iterator[Token]:
     size = len(data)
     while at < size:
         match = _TOKEN.match(data, at)
@@ -36,7 +38,7 @@ def tokens(data: bytes, at: int = 0) -> Iterator[Token]:
             at += 1
             continue
         kind, start, at = match.lastgroup or "", at, match.end()
-        if kind == "gap":
+        if kind == "gap" or (kind == "comment" and not comments):
             continue
         if kind == "string":
             depth = 1
@@ -120,34 +122,67 @@ def explicit(data: bytes) -> bytes:
     return b"".join([*out, data[done:]])
 
 
-_SETTINGS = frozenset(
-    b"/Registry /Ordering /CharSet /Panose /DA /ID /Lang /CreationDate /ModDate "
-    b"/LastModified /M /O /U /OE /UE /Perms /Cert /ByteRange /Lookup".split()
-)
-"""Their values are settings for programs. A change would break a font or a colour."""
+_LETTER_LISTS = (b"/Differences", b"/CharProcs")
+_NESTING = {b"[": 1, b"<<": 1, b"]": -1, b">>": -1}
+
+Change = Callable[[str], str | None]
+"""Gives the new text, or None to leave a text alone."""
 
 
-def rewrite_strings(described: bytes, change: Callable[[str], str | None]) -> bytes:
-    """An object with some of its text values replaced. `change` gives the new text,
-    or None to leave a value alone."""
+def rewrite_strings(
+    described: bytes, change: Change, renamed: dict[bytes, bytes] | None = None
+) -> bytes:
+    """An object with some of its texts and names replaced. Everything is looked at,
+    apart from dates and what else `exempt` lists."""
     out: list[bytes] = []
     done = 0
     key = b""
+    last = b""
+    letters = palette = depth = 0
+    """How deep it is in all, inside a list of the letters of a font, and where a table
+    of colours began."""
     for kind, start, end in tokens(described):
+        word = described[start:end]
+        new = None
+        if letters or (kind == "mark" and last in _LETTER_LISTS):
+            letters += _NESTING.get(word, 0)
+        depth += _NESTING.get(word, 0)
+        palette = 0 if depth < palette else palette
         if kind == "name":
-            key = described[start:end]
-        if kind not in ("string", "hex") or key in _SETTINGS:
-            continue
-        address = key == b"/URI"
-        for text, encode in string_readings(string_value(described[start:end])):
-            new = change(text)
-            if new is not None:
-                if address:
-                    new = new.replace(BLOCKS, "___")
-                out += [described[done:start], b"<", encode(new, address), b">"]
-                done = end
-                break
+            key = word
+            palette = depth if word == b"/Indexed" else palette
+            if renamed and not letters:
+                new = renamed.get(name_bytes(word))
+        elif kind in ("string", "hex"):
+            value = string_value(word)
+            if key == b"/DA":
+                clean = rewrite_properties(value, change, renamed)
+                new = b"<" + clean.hex().encode() + b">" if clean != value else None
+            elif palette and palette == depth:
+                new = _changed(value, lambda text: change(RawText(text)))
+            elif not _is_setting(key, value):
+                new = _changed(value, change, key == b"/URI")
+        if new is not None:
+            out += [described[done:start], new]
+            done = end
+        last = word
     return b"".join([*out, described[done:]])
+
+
+def _changed(value: bytes, change: Change, address: bool = False) -> bytes | None:
+    for text, encode in string_readings(value):
+        new = change(text)
+        if new is not None:
+            if address:
+                new = new.replace(BLOCKS, "___")
+            return b"<" + encode(new, address) + b">"
+    return None
+
+
+def _is_setting(key: bytes, value: bytes) -> bool:
+    if key in (b"/Registry", b"/Ordering"):
+        return value in COLLECTIONS
+    return key in DATE_KEYS and DATE.fullmatch(value) is not None
 
 
 _HASH = re.compile(rb"#([0-9A-Fa-f]{2})")
@@ -166,51 +201,91 @@ def name_value(raw: bytes) -> str:
         return value.decode("latin-1")
 
 
-def rename_targets(described: bytes, names: dict[str, bytes]) -> bytes:
-    """An object in which links and actions point to places by their new names."""
-    out: list[bytes] = []
-    done = 0
-    key = b""
-    for kind, start, end in tokens(described):
-        word = described[start:end]
-        if kind == "name" and key in (b"/Dest", b"/D"):
-            new = names.get(name_value(word))
-            if new is not None:
-                out += [described[done:start], new]
-                done = end
-        key = word
-    return b"".join([*out, described[done:]])
+_LITERAL = rb"\((?:[^()\\]|\\.|\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*+\))*+\))*+\)"
+_CODED = rb"<[0-9A-Fa-f\s\0]*+>"
+_REMARK = re.compile(
+    rb"\[(?:[^\[\]()<>%]|" + _LITERAL + rb"|" + _CODED + rb")*+\][\s\0]*TJ"
+    rb"|(?P<text>" + _LITERAL + rb"|" + _CODED + rb")(?![\s\0]*(?:Tj|'|\"))"
+    rb"|" + _LITERAL + rb"|" + _CODED + rb"|(?P<comment>%[^\r\n]*)"
+    rb"|(?P<name>/[^\0\s()<>\[\]{}/%]+)|(?P<data>\bID(?=[\0\s]))",
+    re.DOTALL,
+)
 
 
-_WITH_TEXT = re.compile(rb"<<(?=[^<>]*[(<])")
-"""The start of every dictionary that can hold a text, and of a few that do not."""
+def remarks(data: bytes) -> Iterator[tuple[str, bytes]]:
+    """What a content stream says without painting it: comments, names, and texts that
+    no painting command takes. Quick, but it can take part of a painted text or the
+    data of a picture for one of these. `rewrite_properties` reads exactly."""
+    at, has_end = 0, True
+    while match := _REMARK.search(data, at):
+        at = match.end()
+        kind = match.lastgroup
+        if kind == "data":
+            end = _IMAGE_END.search(data, at) if has_end else None
+            has_end = end is not None
+            at = end.start() if end else at
+        elif kind:
+            yield kind, match[0]
 
 
-def rewrite_properties(data: bytes, change: Callable[[str], str | None]) -> bytes:
-    """A content stream with some of the texts in its marks replaced, as in
-    `rewrite_strings`. Text that is painted is left alone."""
-    out: list[bytes] = []
-    done = looked = 0
-    for match in _WITH_TEXT.finditer(data):
-        if match.start() < looked:
-            continue
-        depth, end, marks = 0, 0, False
-        for kind, start, stop in tokens(data, match.start()):
-            looked = stop
-            word = data[start:stop]
-            if kind == "mark" and word in (b"<<", b">>"):
-                depth += 1 if word == b"<<" else -1
-                end = end or (0 if depth else stop)
-            elif kind == "word" and word not in (b"true", b"false", b"null", b"R"):
-                marks = word in (b"BDC", b"DP")
-                break
-            elif end:
-                break
-        if end and marks:
-            new = rewrite_strings(data[match.start() : end], change)
-            out += [data[done : match.start()], new]
-            done = end
+_SHOWS = frozenset((b"Tj", b"TJ", b"'", b'"'))
+_VALUES = frozenset((b"true", b"false", b"null", b"R"))
+
+
+def rewrite_properties(
+    data: bytes, change: Change, renamed: dict[bytes, bytes] | None = None
+) -> bytes:
+    """A content stream with what it says besides painting replaced, as in
+    `rewrite_strings`: marks, comments, names, and texts nothing paints. Text that is
+    painted is left alone."""
+    # Most streams need no change, and reading them word by word takes long
+    if not any(
+        name_bytes(word) in renamed
+        if kind == "name" and renamed
+        else kind != "name" and _remark(kind, word, change) is not None
+        for kind, word in remarks(data)
+    ):
+        return data
+    new: list[tuple[int, int, bytes]] = []
+    waiting: list[tuple[int, int]] = []
+
+    def settle() -> None:
+        for start, end in waiting:
+            value = _remark("text", data[start:end], change)
+            if value is not None:
+                new.append((start, end, value))
+        waiting.clear()
+
+    for kind, start, end in tokens(data, comments=True):
+        word = data[start:end]
+        if kind == "comment":
+            value = _remark(kind, word, change)
+            if value is not None:
+                new.append((start, end, value))
+        elif kind == "name":
+            if renamed and name_bytes(word) in renamed:
+                new.append((start, end, renamed[name_bytes(word)]))
+        elif kind in ("string", "hex"):
+            waiting.append((start, end))
+        elif kind == "word" and word not in _VALUES:
+            if word in _SHOWS:
+                waiting.clear()
+            settle()
+    settle()
+    out, done = [], 0
+    for start, end, value in sorted(new):
+        out += [data[done:start], value]
+        done = end
     return b"".join([*out, data[done:]])
+
+
+def _remark(kind: str, word: bytes, change: Change) -> bytes | None:
+    if kind == "text":
+        return _changed(string_value(word), change)
+    for text, _ in string_readings(word[1:]):
+        if change(text) is not None:
+            return b"%"  # Nobody needs a comment
+    return None
 
 
 _PDF_LETTERS = str.maketrans(

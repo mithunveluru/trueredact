@@ -29,11 +29,12 @@ from .content import (
     marked_stretches,
     name_bytes,
     name_value,
-    rename_targets,
+    remarks,
     rewrite_properties,
     rewrite_strings,
     stream_readings,
     string_readings,
+    string_value,
     without_descriptions,
 )
 from .detector import (
@@ -45,6 +46,7 @@ from .detector import (
     detect_page,
     is_legible,
 )
+from .exempt import is_common_face, pdf_words
 from .extractor import (
     Glyph,
     _diagnostics_lock,
@@ -61,6 +63,7 @@ from .extractor import (
     text_trace,
 )
 from .geometry import BBox, intersect, union
+from .leftovers import left_in
 from .models import (
     Char,
     CoveredSpan,
@@ -121,9 +124,10 @@ class FixedCopy:
 class _CannotFix(Exception):
     """These findings cannot be removed without harm."""
 
-    def __init__(self, ids) -> None:
-        super().__init__(", ".join(ids))
+    def __init__(self, ids, reason: str = "") -> None:
         self.ids = set(ids)
+        self.reason = reason
+        super().__init__(", ".join(self.ids))
 
 
 class _Unreadable(Exception):
@@ -1211,156 +1215,188 @@ _FILTERS = {
 
 
 def _hide_elsewhere(
-    doc: pymupdf.Document, secrets: list[Secret], contents: set[int], change: bool
+    doc: pymupdf.Document,
+    secrets: list[Secret],
+    contents: set[int],
+    change: bool,
+    drawings: list[int] | None = None,
 ) -> list[Secret]:
-    """Look for the words in every value and every readable stream: bookmarks, notes,
-    properties, field values, descriptions, names of places. Returns those that were
+    """Look for the words in every text, name, comment and readable stream of the file.
+    `exempt` lists the few things that are left alone. Returns the words that were
     found. With `change` they are replaced by blocks, in one way of reading each text,
-    so it takes another call to see whether other ways have more. Attached files are not opened. Of
-    page contents only the marks are read here: MuPDF reads what they paint, and what
-    is still painted there is looked for in `_copies`."""
+    so it takes another call to see whether other ways have more. Attached files are
+    not opened. Painted text is not read here, because only MuPDF knows what its codes
+    mean: what is still painted is looked for in `_copies`. What is found here and
+    cannot be changed safely is left, and then the check of the new file stops it.
+    `drawings` gets the numbers of the streams with a new name or text in them."""
     if not secrets:
         return []
-    values: dict[int, bytes] = {}
-    streams: dict[int, list[tuple[str, Callable[[str], bytes]]]] = {}
-    marked: list[tuple[int, int, bytes]] = []
-    """Stream, page it is the content of or 0, and the content."""
+    file = _read_file(doc, contents)
     texts: list[str] = []
-    names: set[bytes] = set()
-    wordy: list[int] = []
-    no_words: set[int] = set()
 
     def collect(text: str) -> None:
         texts.append(text)
 
-    def collect_marks(xref: int, page: int, data: bytes) -> None:
-        count = len(texts)
-        rewrite_properties(data, collect)
-        if len(texts) > count:
-            marked.append((xref, page, data))
-
-    for page in doc:
-        if page.get_contents():
-            collect_marks(page.get_contents()[0], page.xref, page.read_contents())
-    for xref in _objects(doc):
-        described = doc.xref_object(xref, compressed=True, ascii=True)
-        raw = described.encode("latin-1", "replace")
-        names.update(_NAME.findall(raw))
-        if "(" in described or re.search(r"(?<!<)<[^<]", described):
-            count = len(texts)
+    for raw in file.objects.values():
+        if b"(" in raw or _HAS_CODED.search(raw):
             rewrite_strings(raw, collect)
-            if len(texts) > count:
-                values[xref] = raw
-        no_words.update(map(int, _NO_WORDS.findall(described)))
-        if xref in contents or not doc.xref_is_stream(xref):
-            continue
-        if _may_hold_words(described):
-            wordy.append(xref)
-        elif re.search(r"/Subtype/Form|/PatternType", described):
-            collect_marks(xref, 0, _stream(doc, xref))
-    for xref in wordy:
-        if xref not in no_words:
-            streams[xref] = stream_readings(_stream(doc, xref))
-            texts += [text for text, _ in streams[xref]]
-    places = _places_by_name(doc)
-    targets = [name_value(b"/" + name) for name in places]
-    spelled = [_spellings(b"/" + name) for name in places]
-    # Other names belong to the machinery of the file. Only one that holds all the
-    # words, written with their spaces, was given by a person
-    others = [
-        value
-        for raw in names
-        if name_value(raw) not in targets
-        for value in _spellings(raw)
-        if re.search(r"[\s_-]", value)
-    ]
-    found = list(
-        dict.fromkeys(
-            [
-                *found_in(secrets, [*texts, *(t for ways in spelled for t in ways)]),
-                *found_in([s for s in secrets if not s.single], others),
-            ]
-        )
-    )
-    if not found or not change:
-        return found
+    names = set(file.names)
+    for data in file.drawings.values():
+        for kind, word in remarks(data):
+            if kind == "name":
+                names.add(name_bytes(word))
+            else:
+                value = string_value(word) if kind == "text" else word[1:]
+                texts += [text for text, _ in string_readings(value)]
+    streams = {xref: stream_readings(data) for xref, data in file.texts.items()}
+    texts += [text for ways in streams.values() for text, _ in ways]
+    found = set(found_in(secrets, texts))
     dirty = {texts[number] for _, number, _ in matches(found, texts)}
+    given = {
+        name: hits
+        for name in names
+        if (hits := _said_in_name(name, secrets, name in file.typefaces))
+    }
+    found.update(secret for hits in given.values() for secret in hits)
+    if not found or not change:
+        return [secret for secret in secrets if secret in found]
+    free = (b"Removed%d" % n for n in count() if b"Removed%d" % n not in names)
+    renamed = {name: b"/" + next(free) for name in sorted(given)}
+    if renamed and drawings is not None:
+        drawings.append(0)
 
     def new_text(text: str) -> str | None:
         return hide(found, text) if text in dirty else None
 
-    renamed = {
-        target: b"/Removed%d" % number
-        for number, target in enumerate(targets)
-        if found_in(found, spelled[number])
-    }
-    for xref, raw in values.items():
-        clean = rewrite_strings(raw, new_text)
+    for xref, raw in file.objects.items():
+        clean = rewrite_strings(raw, new_text, {} if xref in file.letters else renamed)
         if clean != raw:
-            doc.update_object(xref, clean.decode("latin-1"))
-    for xref in _objects(doc) if renamed else ():
-        raw = doc.xref_object(xref, compressed=True, ascii=True).encode("latin-1")
-        clean = rename_targets(raw, renamed)
-        if clean != raw:
-            doc.update_object(xref, clean.decode("latin-1"))
-    for old, target in zip(places, targets, strict=True):
-        if target in renamed:
-            _rename_place(doc, old, renamed[target])
-    for xref, readings in streams.items():
-        for text, encode in readings:
-            clean_text = new_text(text)
-            if clean_text is not None:
-                doc.update_stream(xref, encode(clean_text))
+            _write_object(doc, xref, clean)
+    for xref, ways in streams.items():
+        for text, encode in ways:
+            new = new_text(text)
+            if new is not None:
+                doc.update_stream(xref, encode(new))
                 break
-    for xref, owner, data in marked:
-        clean = rewrite_properties(data, new_text)
+    for xref, data in file.drawings.items():
+        clean = rewrite_properties(data, new_text, renamed)
         if clean != data:
+            if drawings is not None:
+                drawings.append(xref)
             doc.update_stream(xref, clean)
-            if owner:
-                doc.xref_set_key(owner, "Contents", f"{xref} 0 R")
-    return found
+            for page in file.pages.get(xref, ()):
+                doc.xref_set_key(page, "Contents", f"{xref} 0 R")
+    return [secret for secret in secrets if secret in found]
+
+
+_HAS_CODED = re.compile(rb"(?<!<)<[^<]")
+_NAMES = re.compile(rb"/([^\s/()<>\[\]{}%]+)")
+_FACES = re.compile(rb"/(?:BaseFont|FontName)\s*/([^\s/()<>\[\]{}%]+)")
+_LETTER_LISTS = re.compile(rb"/Differences\s*\[[^\[\]]*\]|/CharProcs\s*<<[^<>]*>>")
+_LETTER_REF = re.compile(rb"/CharProcs\s*(\d+) 0 R")
+_REF = re.compile(rb"(\d+) 0 R")
+
+
+@dataclass(slots=True)
+class _File:
+    """Everything in a file that can say something."""
+
+    objects: dict[int, bytes] = field(default_factory=dict)
+    """Every object as text. The trailer has number -1."""
+    texts: dict[int, bytes] = field(default_factory=dict)
+    drawings: dict[int, bytes] = field(default_factory=dict)
+    """Streams that paint. A page in several parts is held by its first."""
+    pages: dict[int, list[int]] = field(default_factory=dict)
+    """The pages that a drawing is the content of."""
+    names: set[bytes] = field(default_factory=set)
+    typefaces: set[bytes] = field(default_factory=set)
+    letters: set[int] = field(default_factory=set)
+    """Lists of the letters of a font."""
+
+
+def _read_file(doc: pymupdf.Document, contents: set[int]) -> _File:
+    file = _File()
+    for page in doc:
+        if parts := page.get_contents():
+            file.drawings[parts[0]] = page.read_contents()
+            file.pages.setdefault(parts[0], []).append(page.xref)
+    drawn: set[int] = set()
+    no_words: set[int] = set()
+    for xref in [*_objects(doc), -1]:
+        described = doc.xref_object(xref, compressed=True, ascii=True)
+        raw = described.encode("latin-1", "replace")
+        file.objects[xref] = raw
+        file.letters.update(map(int, _LETTER_REF.findall(raw)))
+        if b"/CharProcs" in raw:
+            lists = b"".join(re.findall(rb"/CharProcs\s*<<[^<>]*>>", raw))
+            drawn.update(map(int, _REF.findall(lists)))
+        no_words.update(map(int, _NO_WORDS.findall(described)))
+    encrypt = doc.xref_get_key(-1, "Encrypt")
+    if encrypt[0] == "xref":
+        # Its texts are keys. With one of them changed nobody could open the file
+        file.objects.pop(int(encrypt[1].split()[0]), None)
+    for xref in file.letters & file.objects.keys():
+        drawn.update(map(int, _REF.findall(file.objects[xref])))
+    for xref, raw in file.objects.items():
+        faces = {name_bytes(b"/" + name) for name in _FACES.findall(raw)}
+        file.typefaces |= faces
+        if xref not in file.letters:
+            plain = _LETTER_LISTS.sub(b" ", raw) if b"[" in raw or b"<<" in raw else raw
+            file.names.update(name_bytes(b"/" + n) for n in _NAMES.findall(plain))
+        if xref < 0 or xref in contents or not doc.xref_is_stream(xref):
+            continue
+        described = raw.decode("latin-1")
+        if xref in drawn or re.search(
+            r"/Subtype/Form|/PatternType|/FunctionType 4", described
+        ):
+            file.drawings[xref] = _stream(doc, xref)
+        elif xref not in no_words and _may_hold_words(described):
+            file.texts[xref] = _stream(doc, xref)
+    return file
+
+
+def _said_in_name(name: bytes, secrets: list[Secret], typeface: bool) -> list[Secret]:
+    """The words in a name. A word of PDF itself is none, but only on its own."""
+    value = name.decode("latin-1")
+    if typeface and is_common_face(value):
+        return []
+    if value in pdf_words():
+        return [s for s in found_in(secrets, [value]) if not s.single]
+    ways = [name_value(b"/" + name), *(text for text, _ in string_readings(name))]
+    return [secret for secret in found_in(secrets, ways)]
+
+
+def _write_object(doc: pymupdf.Document, xref: int, described: bytes) -> None:
+    if xref > 0:
+        doc.update_object(xref, described.decode("latin-1"))
+        return
+    # The trailer has no number, so its new entries are read as another object first
+    spare = doc.get_new_xref()
+    doc.update_object(spare, described.decode("latin-1"))
+    pdf = pymupdf._as_pdf_document(doc)
+    trailer, new = _mupdf.pdf_trailer(pdf), _mupdf.pdf_load_object(pdf, spare)
+    for held, copy in ((trailer, False), (new, True)):
+        for i in range(_mupdf.pdf_dict_len(held) - 1, -1, -1):
+            name = _mupdf.pdf_to_name(_mupdf.pdf_dict_get_key(held, i))
+            if name in ("Size", "Root", "Prev", "Encrypt", "XRefStm"):
+                continue
+            if copy:
+                _mupdf.pdf_dict_puts(trailer, name, _mupdf.pdf_dict_get_val(new, i))
+            else:
+                _mupdf.pdf_dict_dels(trailer, name)
+    doc.update_object(spare, "null")
 
 
 _NO_WORDS = re.compile(r"/(?:FontFile[23]?|ICCBased|DestOutputProfile) ?(\d+) 0 R")
 """Font programs and colour profiles, which can be megabytes of numbers."""
-_NAME = re.compile(rb"(?<!/BaseFont)(?<!/FontName)(?<!/FontFamily)/[^\s/()<>\[\]{}%]+")
-
-
-def _spellings(name: bytes) -> list[str]:
-    return [name_value(name), *(t for t, _ in string_readings(name_bytes(name)))]
-
-
-def _named_places(doc: pymupdf.Document):
-    catalog = _mupdf.pdf_load_object(pymupdf._as_pdf_document(doc), doc.pdf_catalog())
-    return _mupdf.pdf_dict_getp(catalog, "Dests")
-
-
-def _places_by_name(doc: pymupdf.Document) -> list[bytes]:
-    """The names people or programs gave to places in the document. The old way, in
-    which they are names and not texts."""
-    places = _named_places(doc)
-    count = _mupdf.pdf_dict_len(places) if _mupdf.pdf_is_dict(places) else 0
-    return [
-        _mupdf.pdf_to_name(_mupdf.pdf_dict_get_key(places, i)).encode(
-            "utf-8", "surrogateescape"
-        )
-        for i in range(count)
-    ]
-
-
-def _rename_place(doc: pymupdf.Document, old: bytes, new: bytes) -> None:
-    places = _named_places(doc)
-    name = old.decode("utf-8", "surrogateescape")
-    _mupdf.pdf_dict_puts(places, new[1:].decode(), _mupdf.pdf_dict_gets(places, name))
-    _mupdf.pdf_dict_dels(places, name)
 
 
 def _may_hold_words(described: str) -> bool:
     """Leaves out pictures, fonts, attached files, and drawings, which are painted
     and read by MuPDF instead."""
     return not re.search(
-        r"/Subtype/(Image|Form|Type1C|CIDFontType0C|OpenType)|/Length1 |/EmbeddedFile"
-        r"|/PatternType|/FunctionType|/ShadingType|/Type/(ObjStm|XRef)",
+        r"/Subtype/(Image|Type1C|CIDFontType0C|OpenType)|/Length1 |/EmbeddedFile"
+        r"|/FunctionType|/ShadingType|/Type/(ObjStm|XRef)",
         described,
     )
 
@@ -1536,6 +1572,8 @@ class _Job:
     seen: set[Secret] = field(default_factory=set)
     copies: list[_Copy] = field(default_factory=list)
     nameless: dict[str, str] = field(default_factory=dict)
+    rewritten: list[int] = field(default_factory=list)
+    """Drawings that changed outside of the painted text, 0 for names."""
     progress: Progress = field(default_factory=Progress)
 
     def look_around(self) -> None:
@@ -1646,7 +1684,7 @@ def _write(
         contents |= _contents(doc)
         secrets = list(job.secrets(todo))
         for _ in range(_MAX_READINGS):
-            if not _hide_elsewhere(doc, secrets, contents, change=True):
+            if not _hide_elsewhere(doc, secrets, contents, True, job.rewritten):
                 break
         return doc.tobytes(**_SAVE), changed
     finally:
@@ -1693,7 +1731,7 @@ def _attempt(
             gone = change.gone if change else set()
             old, now = _every_glyph(before[number]), _every_glyph(after[number])
             if not _same_letters(old, gone, now) or (
-                (change or drawings)
+                (change or drawings or job.rewritten)
                 and not _same_picture(
                     before[number], after[number], change.areas if change else []
                 )
@@ -1739,7 +1777,16 @@ def _attempt(
             copy.notes.append("marks_left")
         if _is_signed(after):
             copy.notes.append("signature")
-        left = _hide_elsewhere(after, list(secrets), _contents(after), change=False)
+        found = left_in(after, secrets)
+        if found:
+            raise _CannotFix(
+                {name for secret, _ in found for name in secrets[secret]},
+                "the hidden words are also in a part of the file that cannot be "
+                f"changed safely: {found[0][1]}",
+            )
+        # Words with unknown letters are beyond that check
+        fuzzy = [secret for secret in secrets if UNKNOWN in secret.letters]
+        left = _hide_elsewhere(after, fuzzy, _contents(after), change=False)
         job.progress.step()
         said = {s for f in todo.values() for s in _said(f)}
         copy.elsewhere = _still_readable(
@@ -1806,6 +1853,8 @@ def make_fixed_copy(
             return _attempt(job, todo, manual)
         except _CannotFix as problem:
             manual |= {name: wanted[name] for name in problem.ids or todo}
+            if problem.reason:
+                reason, code = problem.reason, "check_failed"
         except _Unreadable as problem:
             reason, code = str(problem), problem.code
             break

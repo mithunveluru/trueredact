@@ -16,6 +16,20 @@ from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import islice
+
+from .exempt import (
+    CHANCE_CONTROLS,
+    CHANCE_LETTERS,
+    CHANCE_RUN,
+    COMMANDS,
+    LETTER_TABLE,
+    PALETTE_LETTERS,
+    XML_DATE,
+    XML_DATES,
+    XML_HOSTS,
+    is_known_tag,
+)
 
 BLOCKS = "\u2588\u2588\u2588"
 
@@ -24,9 +38,8 @@ UNKNOWN = "\ufffd"
 one drawing stands for several letters."""
 
 _MIN_WEIGHT = 3
-_LONG = 6
-"""Letters a word needs before finding it in raw data means anything. In a colour
-profile of some megabytes every word of three letters turns up by chance."""
+_MIN_DIGITS = 4
+"""Digits a number needs to be found with other signs between them too."""
 
 _SPACES = "+\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\u2028\u2029\u3000"
 _HYPHENS = "-\u058a\u05be\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u30fb\uff65"
@@ -69,13 +82,12 @@ and data inside an address."""
 _MAY_ESCAPE = re.compile(r"[&%#\\=]|[Xx][Nn]--|[Bb][Aa][Ss][Ee]64,")
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1b]")
 _TAG = re.compile(r"<[^<>]*>")
-_ATTRIBUTE = re.compile(r"([\w:.-]+)\s*=\s*(\"[^\"]*\"|'[^']*')")
-_DATE = re.compile(r"\d{4}-\d\d-\d\dT[\d:.+Z-]+|D:\d{8,14}")
+_IN_TAG = re.compile(r"([\w.-]+(?::[\w.-]+)?)(?:\s*=\s*(\"[^\"]*\"|'[^']*'))?")
+_ELEMENT = re.compile(r"<([\w.-]+(?::[\w.-]+)?)[^<>]*>([^<>]*)")
 _SCRIPT = re.compile(r"\bvar\s|\bfunction\b|\bthis\.|\bapp\.|\bevent\.")
-_COMMANDS = re.compile(
-    r"\b(?:this|for|var|function|return|event|value|app|new|while|with|false|true|"
-    r"null|else|switch|case|break|try|catch|util|color|get\w*|set\w*)\b"
-)
+_CODES = re.compile(r"<[0-9A-Fa-f\s]*>")
+_SEPARATOR = re.compile(r"(?<=\d)[.,:/()]+(?=[\s.,:/()-]*\d)")
+"""A sign between two digits. $48,500 is 48500 elsewhere, and 12/03/1985 is 12.03.1985."""
 
 
 def _plain(text: str) -> str:
@@ -94,6 +106,12 @@ def _is_letter(char: str) -> bool:
 def _stands_alone(char: str) -> bool:
     """Chinese, Japanese and Korean are written without spaces around a name."""
     return ord(char) >= 0x2E80 or 0x1100 <= ord(char) <= 0x11FF
+
+
+class RawText(str):
+    """The bytes of a table of colours. A short word in it is chance."""
+
+    __slots__ = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +138,18 @@ def secrets_in(text: str) -> list[Secret]:
         letters = _plain(piece)
         if _weight(piece) >= _MIN_WEIGHT and letters:
             secrets.setdefault(letters, Secret(letters, single))
+        for number in _numbers(piece):
+            secrets.setdefault(number, Secret(number, True))
     return list(secrets.values())
+
+
+def _numbers(piece: str) -> list[str]:
+    """The digits of a number, and those before cents that are zero."""
+    if any(c.isalpha() for c in piece):
+        return []
+    whole = re.sub(r"[.,]00$", "", piece)
+    digits = ["".join(c for c in p if c.isdigit()) for p in (piece, whole)]
+    return [_plain(d) for d in digits if len(d) >= _MIN_DIGITS]
 
 
 def is_nameless(text: str) -> bool:
@@ -208,9 +237,15 @@ def _decoded_run(code: str) -> str:
 
 
 class _Reading:
-    """One way to read a text: as it is, with its codes read, or without its tags."""
+    """One way to read a text: as it is, with its codes read, or without its tags. For
+    `numbers` the signs between digits are left out."""
 
-    def __init__(self, text: str, codes: bool = False, tags: bool = False) -> None:
+    def __init__(
+        self, text: str, codes: bool = False, tags: bool = False, numbers: bool = False
+    ) -> None:
+        self.numbers = numbers
+        if numbers:
+            text = _SEPARATOR.sub(lambda m: "-" * len(m[0]), text)
         self.text, self._codes, self._tags = text, codes, tags
         self.plain = _plain(self.decoded())
 
@@ -231,7 +266,10 @@ class _Reading:
             ):
                 yield self.text[done : match.start()], done, 0
                 is_tag = self._tags and match[0][0] == "<"
-                yield "" if is_tag else _decoded(match), match.start(), match.end()
+                part = "" if is_tag else _decoded(match)
+                if self.numbers and part and part in ".,:/()":
+                    part = "-"
+                yield part, match.start(), match.end()
                 done = match.end()
         yield self.text[done:], done, 0
 
@@ -332,8 +370,11 @@ def _readings(text: str) -> Iterator[_Reading]:
     codes = _MAY_ESCAPE.search(text) is not None and _ESCAPE.search(text) is not None
     if codes:
         yield _Reading(text, codes=True)
-    if _is_markup(text):
+    markup = _is_markup(text)
+    if markup:
         yield _Reading(text, codes=codes, tags=True)
+    if codes or _SEPARATOR.search(text):
+        yield _Reading(text, codes=codes, tags=markup, numbers=True)
 
 
 def _is_markup(text: str) -> bool:
@@ -341,22 +382,44 @@ def _is_markup(text: str) -> bool:
 
 
 def _machinery(text: str) -> list[tuple[int, int]]:
-    """Places where an ordinary word is not a remark about anybody."""
-    fixed = [match.span() for match in _DATE.finditer(text)]
+    """Places where an ordinary word is not a remark about anybody. See exempt.py."""
+    fixed = [m.span(1) for m in _tag_names(text) if is_known_tag(m[1])]
+    if _is_markup(text):
+        for match in _tag_names(text):
+            name, value = match[1], match[2]
+            if value is None:
+                continue
+            is_space = name.partition(":")[0] == "xmlns"
+            known = XML_HOSTS if is_space else XML_DATE if _is_date(name) else None
+            if known and known.fullmatch(value[1:-1]):
+                fixed.append(match.span(2))
+        fixed += [
+            element.span(2)
+            for element in _ELEMENT.finditer(text)
+            if _is_date(element[1]) and XML_DATE.fullmatch(element[2])
+        ]
+    if "begincmap" in text:
+        fixed += [match.span() for match in _CODES.finditer(text)]
+        fixed += [
+            match.span()
+            for match in re.finditer(r"[A-Za-z]+", text)
+            if match[0].lower() in LETTER_TABLE
+        ]
+    if _SCRIPT.search(text):
+        fixed += [match.span() for match in COMMANDS.finditer(text)]
+    return sorted(fixed)
+
+
+def _is_date(name: str) -> bool:
+    return name.rpartition(":")[2] in XML_DATES
+
+
+def _tag_names(text: str) -> Iterator[re.Match[str]]:
+    """The names in the tags of a text, each with its value if it has one."""
     if _is_markup(text):
         for tag in _TAG.finditer(text):
-            if tag[0][:2] == "<!":
-                continue
-            done = tag.start()
-            for value in _ATTRIBUTE.finditer(text, *tag.span()):
-                own = not re.match(r"xmlns|xml:|rdf:", value[1]) and tag[0][1] != "?"
-                if own and "://" not in value[2]:
-                    fixed.append((done, value.start(2)))
-                    done = value.end(2)
-            fixed.append((done, tag.end()))
-    if _SCRIPT.search(text):
-        fixed += [match.span() for match in _COMMANDS.finditer(text)]
-    return sorted(fixed)
+            if tag[0][:2] != "<!":
+                yield from _IN_TAG.finditer(text, *tag.span())
 
 
 def matches(
@@ -376,19 +439,22 @@ def matches(
         at += len(reading.plain) + 1
     secrets = [s for s in secrets if not whole_words or UNKNOWN not in s.letters]
     wanted = {secret: [secret] for secret in _possible(secrets, everything)}
+    digits = {s for s in wanted if s.letters.isdigit()}
     if not whole_words:
         spelled = _spelled_out(secrets, (reading for _, reading in readings))
         for word, meant in spelled.items():
             wanted.setdefault(Secret(word, True), []).extend(meant)
     fixed: dict[int, list[tuple[int, int]]] = {}
-    raw: dict[int, bool] = {}
+    raw: dict[int, list[tuple[int, int]] | None] = {}
     for secret, meant in wanted.items():
         at = everything.find(secret.letters)
         while at >= 0:
             index = bisect_right(starts, at) - 1
             number, reading = readings[index]
-            units = reading.places(secret, at - starts[index], whole_words)
-            at = everything.find(secret.letters, at + 1)
+            at, found = everything.find(secret.letters, at + 1), at
+            if reading.numbers and secret not in digits:
+                continue
+            units = reading.places(secret, found - starts[index], whole_words)
             if units is None:
                 continue
             spans = reading.spans(*units)
@@ -396,13 +462,26 @@ def matches(
                 if number not in fixed:
                     text = texts[number]
                     fixed[number] = _machinery(text)
-                    raw[number] = "begincmap" in text or bool(_CONTROL.search(text))
-                if raw[number] and len(secret.letters) < _LONG:
+                    raw[number] = _readable_runs(text)
+                runs = raw[number]
+                length = len(secret.letters)
+                if isinstance(texts[number], RawText) and length < PALETTE_LETTERS:
+                    continue
+                short = length < CHANCE_LETTERS
+                if short and runs is not None and not _overlaps(runs, spans[0]):
                     continue
                 if any(_overlaps(fixed[number], span) for span in spans):
                     continue
             for original in dict.fromkeys(meant):
                 yield original, number, spans
+
+
+def _readable_runs(text: str) -> list[tuple[int, int]] | None:
+    """Where raw data has text in it. None if it is a text altogether."""
+    controls = islice(_CONTROL.finditer(text), CHANCE_CONTROLS, None)
+    if next(controls, None) is None:
+        return None
+    return [match.span() for match in CHANCE_RUN.finditer(text)]
 
 
 def _possible(secrets: list[Secret], everything: str) -> list[Secret]:
@@ -469,12 +548,17 @@ def found_in(
 
 
 def hide(secrets: Iterable[Secret], text: str, blocks: str = BLOCKS) -> str | None:
-    """The text with blocks in place of the secrets, or None if there are none in it."""
-    marked: list[tuple[int, int, str]] = []
-    for _, _, spans in matches(secrets, [text]):
-        marked += [(a, b, "" if i else blocks) for i, (a, b) in enumerate(spans)]
-    if not marked:
+    """The text with blocks in place of the secrets, or None if there are none in it.
+    The name of a tag gets letters, or the text would no longer be XML."""
+    places = [spans for _, _, spans in matches(secrets, [text])]
+    if not places:
         return None
+    names = sorted({match.span(1) for match in _tag_names(text)})
+    marked: list[tuple[int, int, str]] = []
+    for spans in places:
+        for i, (a, b) in enumerate(spans):
+            new = "Removed" if _overlaps(names, (a, b)) else blocks
+            marked.append((a, b, "" if i else new))
     joined: list[tuple[int, int, str]] = []
     for start, end, new in sorted(marked):
         if joined and start < joined[-1][1]:
