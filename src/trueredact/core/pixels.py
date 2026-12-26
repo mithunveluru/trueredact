@@ -4,6 +4,7 @@ Geometry decides most cases. The rendered page settles the rest: pictures, unusu
 blending, and text in the same colour as what lies behind it.
 """
 
+from collections.abc import Sequence
 from functools import lru_cache
 from math import dist
 from operator import sub
@@ -12,6 +13,7 @@ from threading import Lock
 import pymupdf
 
 from .geometry import BBox, intersect, union
+from .visibility import Visibility
 
 _SCALE = 2.0
 _MAX_PIXELS = 6_000_000
@@ -66,10 +68,37 @@ class PagePixels:
         self._with: tuple | None = None
         self._without: tuple | None = None
         self._coloured: tuple | None = None
+        self._sight: Visibility | None = None
+        box = doc.load_page(self._index).cropbox
+        self.size = box.width, box.height
+
+    @property
+    def sight(self) -> Visibility:
+        if self._sight is None:
+            self._sight = Visibility(self._doc.load_page(self._index), self._lock)
+        return self._sight
+
+    def prepare(self) -> None:
+        """Read what a look at the page needs, while the document is surely open."""
+        assert self.sight
+
+    def lost(
+        self, boxes: list[BBox], doubtful: Sequence[int] = ()
+    ) -> list[float | None]:
+        """The share of each letter that nobody can see, None for one without ink."""
+        return self.sight.lost(boxes, doubtful)
+
+    def faint(self, boxes: list[BBox]) -> list[int]:
+        """Letters that change the page less than they could."""
+        return self.sight.faint(boxes)
+
+    def veiled(self, boxes: list[BBox]) -> list[bool]:
+        """Letters that only show where hairlines are drawn thinner than a dot."""
+        return self.sight.veiled(boxes)
 
     def release(self) -> None:
         """Forget the pictures. A long document would otherwise keep one per page."""
-        self._with = self._without = self._coloured = None
+        self._with = self._without = self._coloured = self._sight = None
 
     def _draw(
         self, page: pymupdf.Page, colorspace=pymupdf.csGRAY, area: BBox | None = None
@@ -156,10 +185,16 @@ class PagePixels:
         """
         return self._judge(self._rows(self._page_with(), box))
 
+    def is_flat(self, box: BBox) -> bool:
+        """The same for a letter of any size, which may cost one more drawing."""
+        look = self.look(box)
+        if look is None and intersect(box, (0.0, 0.0, *self.size)):
+            look = self._judge(self.sight.enlarged(box) or None)
+        return look is not None and look[0]
+
     def on_page(self, box: BBox) -> bool:
         """Does any of this box lie on the page as shown?"""
-        size = self._doc.load_page(self._index).cropbox
-        return intersect(box, (0.0, 0.0, size.width, size.height)) is not None
+        return intersect(box, (0.0, 0.0, *self.size)) is not None
 
     def all_show(self, boxes: list[BBox]) -> bool:
         """Is there something to see in every one of these boxes? Draws only the part of
@@ -192,6 +227,17 @@ class PagePixels:
                 if edges > allowed:
                     return False, low, high  # most spots show a letter
         return True, low, high
+
+    def only_lines(self, box: BBox) -> bool:
+        """Is there nothing here but straight lines from side to side, or nothing at
+        all? That is no letter, except perhaps one like I or a dash."""
+        rows = self._rows(self._page_with(), box)
+        if rows is None:
+            return False
+        return any(
+            all(max(line) - min(line) <= _EDGE for line in lines)
+            for lines in (rows, list(zip(*rows, strict=True)))
+        )
 
     def stands_out(self, box: BBox, color: tuple[float, float, float]) -> bool | None:
         """Is something of this colour on view here, on a clearly other colour? For

@@ -12,6 +12,7 @@ one of these boxes onto a *rendered* page does need the rotation applied. See
 docs/spike-notes.md and `core/report_html.py`.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
@@ -40,6 +41,18 @@ class Pixels(Protocol):
     def grey_of(self, color: "Color") -> int: ...
 
     def grey(self, x: float, y: float) -> int | None: ...
+
+    def is_flat(self, box: BBox) -> bool: ...
+
+    def lost(
+        self, boxes: list[BBox], doubtful: Sequence[int] = ()
+    ) -> list[float | None]: ...
+
+    def faint(self, boxes: list[BBox]) -> list[int]: ...
+
+    def veiled(self, boxes: list[BBox]) -> list[bool]: ...
+
+    def only_lines(self, box: BBox) -> bool: ...
 
     def release(self) -> None: ...
 
@@ -70,7 +83,8 @@ class TextSpan:
     text: str
     paint_order: int
     render_mode: int
-    """PDF text rendering mode. 0 = filled/visible, 3 = invisible.
+    """PDF text rendering mode. 0 = filled/visible, 3 = invisible, 7 = only used to
+    cut out what is painted next.
 
     Mode 3 text is invisible when rendered but still extractable, so it is still
     a leak when it sits under a redaction shape — kept, not filtered.
@@ -122,6 +136,9 @@ class ImageBox:
     """Gradients report no usable box, so theirs is the whole page."""
 
 
+CUTS_ONLY = 7
+"""The render mode of letters that only cut out what is painted next."""
+
 TOO_MUCH = "there is too much on this page to check it"
 """The error of a page that was not even started."""
 
@@ -148,6 +165,8 @@ class PageContent:
     """The box of every paint operation, indexed by paint order."""
     hidden_layers: tuple[TextSpan, ...] = ()
     """Text on layers that are switched off, which the page as shown does not have."""
+    hidden_notes: tuple[tuple[str, BBox], ...] = ()
+    """The words of comments and form fields that are set to be hidden."""
     skimmed: bool = False
     """Set where nothing on the page could hide any text. Reading single letters is slow,
     so the spans then hold whole runs, and rough letters only for light text."""
@@ -199,7 +218,8 @@ class Finding:
     code: str = ""
     """The kind of finding, for interfaces that bring their own words: covered,
     redact_mark, partly_covered, repeated, image_over, order_unknown,
-    blend_unknown, hidden_layer, no_text, unreadable or limit. Empty for a clean page."""
+    blend_unknown, hidden_layer, not_shown, no_text, unreadable or limit. Empty for a
+    clean page."""
     covers: tuple[BBox, ...] = ()
     """Every box that takes part in hiding the text, marks included."""
 

@@ -12,6 +12,9 @@ One page goes through five steps:
 3. hidden letters next to each other become pieces of a line, in reading order
 4. pieces under the same cover become one finding
 5. a piece that can also be read elsewhere on the page is marked down to UNCERTAIN
+
+Between 2 and 3 comes the check that needs no rule (`check_seen`): a letter whose ink
+changes nothing on the drawn page is hidden, whatever hides it.
 """
 
 import unicodedata
@@ -20,10 +23,11 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
-from math import hypot, inf
+from math import dist, inf
 
 from .geometry import BBox, Grid, Point, area, coverage, intersect, union
 from .models import (
+    CUTS_ONLY,
     TOO_MUCH,
     Char,
     Color,
@@ -66,6 +70,9 @@ better. A light fill this thin is a highlighter."""
 _DARK = 0.4
 _WHITE = (1.0, 1.0, 1.0)
 _HIDDEN_CONTRAST = 0.15
+_SAME_GREY = 24
+"""Out of 255: two greys nobody tells apart in a small spot."""
+
 _SAME_COLOR = 0.08
 _WORK_LIMIT = 2_500_000
 """Comparisons per page before giving up with an UNCERTAIN result. A page of dense
@@ -81,10 +88,26 @@ it, and less than 40 percent of a letter does not count as covered."""
 
 _STEPS_ALONG, _STEPS_UP = 5, 8
 _CUT_STEPS = 20
+_LOST, _HALF_LOST = 0.8, 0.5
+"""Share of a letter's ink that changes nothing on the drawn page. Dashes and thin lines
+leave narrow gaps, which show up to a tenth of a letter but tell nobody what it is. From
+half on nobody can say."""
+
+_SOME_LOST = 0.12
+"""The same for a letter with another one painted across it. The ink of the later letter
+does show, so little is left to notice that the earlier one does not."""
+
+_SMALLEST = 1.2
+"""Points. A line whose letters are drawn lower than this, or on average narrower than
+half of it, cannot be read. Three point type is 2.1 high."""
+
+_DOT = 0.1
+"""Points. No letter, just a dot."""
+
 _MIN_REPEAT = 3
 """Letters a hidden text needs before finding it elsewhere means anything."""
 
-_HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND, _LAYER = (
+_HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND, _LAYER, _ABSENT, _VEILED = (
     "hidden",
     "partly",
     "order",
@@ -92,6 +115,8 @@ _HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND, _LAYER = (
     "flat_picture",
     "blend",
     "layer",
+    "absent",
+    "veiled",
 )
 _CODES = {
     _PARTLY: "partly_covered",
@@ -99,6 +124,8 @@ _CODES = {
     _PICTURE: "image_over",
     _BLEND: "blend_unknown",
     _LAYER: "hidden_layer",
+    _ABSENT: "not_shown",
+    _VEILED: "partly_covered",
 }
 
 
@@ -185,6 +212,8 @@ class _Letter:
     behind: ShapeObject | None = None
     label: bool = False
     """Printed on an earlier box of the kind that hides it now."""
+    unseen: bool = False
+    """No rule found out what hides it, but it changes nothing on the drawn page."""
     twins: list["_Letter"] = field(default_factory=list)
 
     @property
@@ -365,6 +394,11 @@ class _Page:
                     ):
                         return True
         return pixels is not None and bool(light) and not pixels.all_show(light)
+
+    def on_paper(self, letter: _Letter) -> bool:
+        pixels, box = self.page.pixels, letter.char.bbox
+        middle = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return pixels is None or pixels.on_page((*middle, box[2], box[3]))
 
     def spend(self, amount: int = 1) -> None:
         self.work += amount
@@ -731,6 +765,9 @@ class _Page:
                     letter.state = _PICTURE
             elif look is not None and look[0] and (over or gradient):
                 letter.state = _FLAT_PICTURE
+            elif over and look is None and pixels and pixels.is_flat(_patch(letter)):
+                self.spend(500)
+                letter.state = _FLAT_PICTURE
             elif over and (
                 look is None or not (pixels and pixels.shows_through(_patch(letter)))
             ):
@@ -765,6 +802,7 @@ class _Page:
         if twins:
             for index, shape in enumerate(backs):
                 grid.add(index, shape.bbox)
+        lines: dict[int, list[_Letter]] = defaultdict(list)
         for letter in self.letters:
             if letter.state:
                 continue
@@ -779,6 +817,7 @@ class _Page:
                 look = pixels.look(_patch(letter))
                 if look is not None and look[0]:
                     letter.state, letter.share = _HIDDEN, 1.0
+                lines[letter.char.line].append(letter)
                 continue
             if span.color is None:
                 continue
@@ -811,43 +850,377 @@ class _Page:
             if (look is None and same) or (look is not None and look[0]):
                 letter.state, letter.share = _HIDDEN, 1.0
                 letter.behind = behind if same else None
+        # Invisible text over a drawing is fine if the drawing shows the same letters.
+        # Lines of a table or a form are no letters
+        for line in lines.values():
+            bare = [
+                x for x in line if x.state or (pixels and pixels.only_lines(_patch(x)))
+            ]
+            self.spend(20 * len(line))
+            if len(bare) >= 0.8 * len(line):
+                for x in bare:
+                    x.state, x.share = _HIDDEN, 1.0
+
+    # what the drawn page shows
+
+    def check_seen(self) -> None:
+        """Ask the drawn page about every letter, whatever the rules think of it."""
+        pixels = self.page.pixels
+        if pixels is None:
+            return
+        letters = [
+            x
+            for x in self.letters
+            if x.state in ("", _PARTLY, _BLEND)
+            and not _invisible(x.span)
+            and pixels.on_page(x.char.bbox)
+        ]
+        self.spend(10 * len(letters))
+        boxes = [x.char.bbox for x in letters]
+        crossed = []
+        doubtful = [i for i in pixels.faint(boxes) if self._is_painted_over(letters[i])]
+        shares = pixels.lost(boxes, doubtful)
+        gone = {
+            id(x)
+            for x, lost in zip(letters, shares, strict=True)
+            if lost is None or lost >= _LOST
+        }
+        # The tops of tall letters tell what a half covered word says
+        unsure = {
+            id(x)
+            for word in self.words
+            if not all(id(x) in gone for x in word if x.char.text[0].isalnum())
+            for x in word
+            if x.state == _PARTLY
+        }
+        # A letter mostly gone tells nothing if the rest of its word is gone
+        lonely = {
+            id(x)
+            for word in self.words
+            if 2 * sum(id(x) in gone for x in word) >= len(word)
+            for x in word
+        }
+        for letter, lost in zip(letters, shares, strict=True):
+            if id(letter) in unsure:
+                continue
+            if lost is None:
+                if not letter.state and letter.char.text[0].isalnum():
+                    letter.state, letter.share = _ABSENT, 1.0
+            elif lost >= _LOST or (
+                lost >= _HALF_LOST and not letter.state and id(letter) in lonely
+            ):
+                self._hide(letter, lost)
+            elif lost >= _HALF_LOST and not letter.state:
+                letter.state, letter.share = _PARTLY, lost
+            elif lost >= _SOME_LOST and not letter.state:
+                crossed.append(letter)
+        self._check_crossed(crossed)
+        self._check_typed_over()
+        self._clear_dots()
+        clear = [x for x in letters if not x.state]
+        for letter, veiled in zip(
+            clear, pixels.veiled([x.char.bbox for x in clear]), strict=True
+        ):
+            if veiled:
+                letter.state, letter.share = _VEILED, 1.0
+
+    @cached_property
+    def _crossed_words(self) -> set[int]:
+        """Words that share their place with letters of another word."""
+        grid = Grid()
+        boxes = [union(x.char.bbox for x in word) for word in self.words]
+        found = set()
+        self.spend(20 * len(boxes))
+        for index, box in enumerate(boxes):
+            for cell in grid.lists(box):
+                self.spend(1 + len(cell) // 4)
+                for other in cell:
+                    shared = intersect(box, boxes[other])
+                    if shared is None:
+                        continue
+                    low = min(
+                        min(b[2] - b[0], b[3] - b[1]) for b in (box, boxes[other])
+                    )
+                    if min(shared[2] - shared[0], shared[3] - shared[1]) > 0.3 * low:
+                        found |= {id(self.words[index]), id(self.words[other])}
+            grid.add(index, box)
+        return found
+
+    @cached_property
+    def _drawings(self) -> Grid:
+        """The paint operations that are no text."""
+        texts = {span.paint_order for span in self.page.spans}
+        grid = Grid()
+        for order, box in enumerate(self.page.painted):
+            if order not in texts:
+                grid.add(order, box)
+        self.spend(len(self.page.painted))
+        return grid
+
+    def _is_painted_over(self, letter: _Letter) -> bool:
+        box, order = letter.char.bbox, letter.span.paint_order
+        for cell in self._drawings.lists(box):
+            for other in reversed(cell):
+                self.spend()
+                if other <= order:
+                    break
+                if intersect(box, self.page.painted[other]):
+                    return True
+        return False
+
+    def _hide(self, letter: _Letter, share: float) -> None:
+        box, order = letter.char.bbox, letter.span.paint_order
+        photo = any(
+            not image.gradient
+            and (image.paint_order is None or image.paint_order > order)
+            and intersect(box, image.bbox)
+            for cell in self.image_grid.lists(box)
+            for image in map(self.images.__getitem__, cell)
+        )
+        if photo and self.page.pixels:
+            self.spend(500)
+            photo = not self.page.pixels.is_flat(_patch(letter))
+        letter.state, letter.share = _PICTURE if photo else _HIDDEN, share
+        if not letter.covers:
+            letter.unseen = True
+
+    def _check_crossed(self, letters: list[_Letter]) -> None:
+        """Letters that lost some ink. If another letter was painted across them, what
+        still shows there may well be that one."""
+        if not letters:
+            return
+        grid = Grid()
+        for index, letter in enumerate(self.letters):
+            grid.add(index, letter.char.bbox)
+
+        def crossed(letter: _Letter) -> bool:
+            box, order = letter.char.bbox, letter.span.paint_order
+            for cell in grid.lists(box):
+                for index in cell:
+                    self.spend()
+                    other = self.letters[index]
+                    if other.span.paint_order > order and (
+                        coverage(box, other.char.bbox) >= 0.2
+                    ):
+                        return True
+            return False
+
+        found = {id(one) for one in letters if crossed(one)}
+        for word in self.words if found else ():
+            if any(id(x) in found for x in word):
+                for x in word:
+                    if not x.state and (id(x) in found or crossed(x)):
+                        self._hide(x, 1.0)
+
+    def _clear_dots(self) -> None:
+        """Some programs write a heading once more, a hundredth of a point high, for
+        people who have the page read out. Such dots are fine if their words can be
+        read on this page."""
+        dots: dict[int, list[_Letter]] = defaultdict(list)
+        for letter in self.letters:
+            box = letter.char.bbox
+            if letter.unseen and max(box[2] - box[0], box[3] - box[1]) < _DOT:
+                dots[id(letter.span)].append(letter)
+        if not dots:
+            return
+        text = _squash(" ".join(_read(x) for x in _seen_lines(self).values()))
+        for letters in dots.values():
+            words = _squash(letters[0].span.text)
+            self.spend(1 + len(text) // 200)
+            if _as_words(words, text, self):
+                for letter in letters:
+                    letter.state, letter.unseen = "again", False
+
+    def _check_typed_over(self) -> None:
+        """Letters with other letters on top that leave one solid area, like a row of
+        black squares. The page without text does not have them either, so the letters
+        do change it and only their shape is gone."""
+        pixels = self.page.pixels
+        if pixels is None or not self._crossed_words:
+            return
+        grid = Grid()
+        for index, letter in enumerate(self.letters):
+            if not _invisible(letter.span):
+                grid.add(index, letter.char.bbox)
+
+        def on_top(letter: _Letter) -> list[_Letter]:
+            box, order = letter.char.bbox, letter.span.paint_order
+            over = []
+            for cell in grid.lists(box):
+                self.spend(1 + len(cell) // 8)
+                for index in cell:
+                    other = self.letters[index]
+                    if (
+                        other.span.paint_order > order
+                        and (
+                            other.char.text != letter.char.text
+                            or dist(other.char.origin, letter.char.origin)
+                            > 0.35 * letter.size
+                        )
+                        and intersect(box, other.char.bbox)
+                    ):
+                        over.append(other)
+            shared = [intersect(box, x.char.bbox) or box for x in over]
+            return over if over and coverage(box, union(shared)) >= 0.5 else []
+
+        for word in self.words:
+            if id(word) not in self._crossed_words:
+                continue
+            below = [(x, over) for x in word if not x.state and (over := on_top(x))]
+            told = flat = empty = 0
+            for letter, over in below:
+                x0, y0, x1, y1 = _patch(letter)
+                tall = y1 - y0
+                if letter.char.text[0].isalnum() and x1 - x0 > 0.35 * tall:  # no bar
+                    told += 1
+                    # The tips of tall letters may stick out
+                    look = pixels.look((x0, y0 + 0.25 * tall, x1, y1 - 0.1 * tall))
+                    if look is not None and look[0]:
+                        paint = {
+                            pixels.grey_of(x.span.color or (0, 0, 0)) for x in over
+                        }
+                        if any(abs(look[1] - grey) <= _SAME_GREY for grey in paint):
+                            flat += 1
+                        else:
+                            empty += 1
+            if told and flat >= 0.6 * told:
+                for letter, _ in below:
+                    self._hide(letter, 1.0)
+            elif told and empty >= 0.6 * told:
+                # Neither the letters nor what crosses them: they are cut away
+                for letter in word:
+                    if not letter.state:
+                        letter.state, letter.share = _ABSENT, 1.0
+
+    @cached_property
+    def words(self) -> list[list[_Letter]]:
+        """Letters without a space between them. Spaces between digits do not count,
+        because many languages write 1 000 000."""
+        lines: dict[int, list[_Letter]] = defaultdict(list)
+        for letter in self.letters:
+            lines[letter.char.line].append(letter)
+        words: list[list[_Letter]] = []
+        for line in lines.values():
+            line.sort(key=lambda x: x.char.order)
+            for index, x in enumerate(line):
+                if index and _same_word(line[index - 1], x):
+                    words[-1].append(x)
+                else:
+                    words.append([x])
+        return words
 
     # text painted again
 
     def clear_reprints(self) -> None:
-        """Forget hidden letters that were painted again at the same place."""
+        """Forget hidden words that were painted again at the same place.
+
+        Whole words only. A new value typed over the old one often shares letters with
+        it at the very same spot: 5500 is not there again because of 55000.
+        """
         spots: dict[tuple[str, int, int], list[_Letter]] = defaultdict(list)
         cell = 4.0
-
-        def shown(letter: _Letter) -> bool:
-            x, y = letter.char.origin
-            reach = letter.size * 0.35
-            for cx in range(int((x - reach) // cell), int((x + reach) // cell) + 1):
-                for cy in range(int((y - reach) // cell), int((y + reach) // cell) + 1):
-                    for other in spots.get((letter.char.text, cx, cy), ()):
-                        self.spend()
-                        if (
-                            hypot(other.char.origin[0] - x, other.char.origin[1] - y)
-                            <= reach
-                        ):
-                            return True
-            return False
-
-        marked = {i for i, cover in enumerate(self.covers) if cover.shape is None}
-        hidden = [x for x in self.letters if x.state]
-        if not hidden:
-            return
         for letter in self.letters:
             if letter.seen:
                 x, y = letter.char.origin
                 spots[(letter.char.text, int(x // cell), int(y // cell))].append(letter)
-        for letter in hidden:
-            if not marked.intersection(letter.covers) and shown(letter):
-                letter.state = "again"
+        owner = {id(x): word for word in self.words for x in word}
+
+        def again(letter: _Letter) -> _Letter | None:
+            x, y = letter.char.origin
+            reach = letter.size * 0.35
+            best, near = None, reach
+            for cx in range(int((x - reach) // cell), int((x + reach) // cell) + 1):
+                for cy in range(int((y - reach) // cell), int((y + reach) // cell) + 1):
+                    for other in spots.get((letter.char.text, cx, cy), ()):
+                        self.spend()
+                        away = dist(other.char.origin, letter.char.origin)
+                        if other is not letter and away <= near:
+                            best, near = other, away
+            return best
+
+        def whole(word: list[_Letter], copied: list[_Letter], copies) -> bool:
+            """Do the copies belong to words that say the same as this one? Whatever
+            else those words say has to be a letter of this word that was not copied."""
+            mine = {id(x) for x in copies}
+            gone = {id(x) for x in copied}
+            left = [x for x in word if id(x) not in gone]
+            spread = {id(w): w for w in (owner[id(c)] for c in copies)}
+            for other in spread.values():
+                for x in other:
+                    if id(x) in mine or not _counts(x, other):
+                        continue
+                    same = [
+                        y
+                        for y in left
+                        if x.char.text == y.char.text
+                        and dist(x.char.origin, y.char.origin) <= 0.35 * y.size
+                    ]
+                    if not same:
+                        return False
+                    left.remove(same[0])
+            return len(mine) == len(copied)
+
+        marked = {i for i, cover in enumerate(self.covers) if cover.shape is None}
+        texts = {span.paint_order for span in self.page.spans}
+        for word in self.words:
+            telling = [x for x in word if _counts(x, word)]
+            hidden = [x for x in telling if x.state] or [x for x in word if x.state]
+            if hidden:
+                if marked and any(marked.intersection(x.covers) for x in hidden):
+                    continue
+                copies = [again(x) for x in hidden]
+                found = [x for x in copies if x is not None]
+                if len(found) == len(hidden) and whole(word, hidden, found):
+                    for one in word:
+                        if one.state:
+                            one.state = "again"
+            elif telling and telling[0].seen and id(word) in self._crossed_words:
+                # Every letter still shows, but as part of another word, and something
+                # was painted between the two
+                copies = [again(x) for x in telling]
+                found = [x for x in copies if x is not None]
+                order = telling[0].span.paint_order
+                later = min((x.span.paint_order for x in found), default=order)
+                if (
+                    len(found) == len(telling)
+                    and later > order + 1
+                    and not whole(word, telling, found)
+                    and self._paint_between(word, order, later, texts)
+                ):
+                    for one in word:
+                        self._hide(one, 1.0)
+
+    def _paint_between(
+        self, word: list[_Letter], after: int, before: int, texts: set[int]
+    ) -> bool:
+        box = union(x.char.bbox for x in word)
+        painted = self.page.painted
+        self.spend(before - after)
+        return any(
+            order not in texts and intersect(box, painted[order])
+            for order in range(after + 1, min(before, len(painted)))
+        )
+
+
+def _same_word(before: _Letter, x: _Letter) -> bool:
+    if x.along < before.along - 0.2 * x.size and _strong(x.char.text) == "L":
+        return False  # the pen went back, so this is a new text over the old one
+    if not x.char.space_before:
+        return True
+    number = before.char.text[-1].isdigit() and x.char.text[0].isdigit()
+    return number and x.along - before.end < 0.6 * x.size
+
+
+def _counts(letter: _Letter, word: list[_Letter]) -> bool:
+    """Does this letter change what the word says? A comma does not, a minus does."""
+    kind = unicodedata.category(letter.char.text[0])
+    return kind[0] in "LN\ufffd" or (
+        kind in ("Sm", "Sc", "Pd", "So", "Co", "Cn") and len(word) > 1
+    )
 
 
 def _invisible(span: TextSpan) -> bool:
-    return span.render_mode == 3 or span.opacity <= 0.05
+    return span.render_mode in (3, CUTS_ONLY) or span.opacity <= 0.05
 
 
 def _surroundings(span: TextSpan) -> tuple[BBox, int]:
@@ -1266,13 +1639,7 @@ def _find_repeats(pieces: list[_Piece], page: _Page) -> None:
     ]
     if not wanted:
         return
-    lines: dict[int, list[_Letter]] = defaultdict(list)
-    for letter in page.letters:
-        if letter.seen:
-            lines[letter.char.line].append(letter)
-    for line in lines.values():
-        line.sort(key=lambda x: x.char.order)
-    readable = _squash(" ".join(_read(line) for line in lines.values()))
+    readable = _squash(" ".join(_read(x) for x in _seen_lines(page).values()))
     answers: dict[str, bool] = {}
     for piece in wanted:
         needle = _squash(piece.text)
@@ -1280,6 +1647,38 @@ def _find_repeats(pieces: list[_Piece], page: _Page) -> None:
             page.spend(1 + len(readable) // 200)
             answers[needle] = _as_words(needle, readable, page)
         piece.repeated = answers[needle]
+
+
+def _seen_lines(page: _Page) -> dict[int, list[_Letter]]:
+    """The letters a reader can make out, line by line."""
+    lines: dict[int, list[_Letter]] = defaultdict(list)
+    # What is left of a word with hidden letters is no copy of them
+    broken = {
+        id(x)
+        for word in page.words
+        if any(x.state and not x.seen and _counts(x, word) for x in word)
+        for x in word
+    }
+    for letter in page.letters:
+        if letter.seen and id(letter) not in broken and page.on_paper(letter):
+            lines[letter.char.line].append(letter)
+    for number, line in list(lines.items()):
+        line.sort(key=lambda x: x.char.order)
+        if not is_legible([x.char.bbox for x in line]):
+            del lines[number]
+    return lines
+
+
+def is_legible(boxes: list[BBox]) -> bool:
+    """Is this line drawn large enough to be read? The size of its font does not tell,
+    because a line can be squashed flat."""
+    sides = sorted((x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes)
+    along = union(boxes)
+    if along[3] - along[1] > along[2] - along[0]:
+        sides = [(high, wide) for wide, high in sides]
+    return max(high for _, high in sides) >= _SMALLEST and sum(
+        wide for wide, _ in sides
+    ) >= _SMALLEST / 2 * len(sides)
 
 
 def _as_words(needle: str, text: str, page: _Page) -> bool:
@@ -1374,7 +1773,13 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         )
     elif first.kind == _HIDDEN:
         verdict = Verdict.FAKE_REDACTION
-        if marked and not shapes:
+        if any(x.unseen for x in letters):
+            reason = (
+                f"{what} are in the file but change nothing on the page as it is drawn: "
+                f"something covers them, or what lies behind them has the same colour. "
+                f"They are still extractable"
+            )
+        elif marked and not shapes:
             code = "redact_mark"
             reason = (
                 f"{what} lie under a /Redact annotation that was never applied: the "
@@ -1408,6 +1813,16 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         )
     elif first.kind == _BLEND:
         reason = f"{what} lie under a shape whose blending could not be worked out"
+    elif first.kind == _VEILED:
+        reason = (
+            f"{what} lie under lines so close together that many programs show them as "
+            f"one solid area"
+        )
+    elif first.kind == _ABSENT:
+        reason = (
+            f"{what} are in the file, but the page leaves no trace of them: they are cut "
+            f"away or have no size. Anyone can copy them"
+        )
     elif first.kind == _LAYER:
         reason = (
             f"{what} are on a layer that is switched off: viewers do not show them, "
@@ -1459,6 +1874,24 @@ def _hidden_layers(content: PageContent) -> list[Finding]:
     return [_finding(pieces, _Page(content))] if pieces else []
 
 
+def _hidden_notes(content: PageContent) -> list[Finding]:
+    """Comments and fields that no viewer shows, if they say anything."""
+    return [
+        Finding(
+            page_number=content.page_number,
+            verdict=Verdict.UNCERTAIN,
+            reason=(
+                "a comment or form field is set to be hidden: viewers do not show it, "
+                "but its text is in the file"
+            ),
+            covered=(CoveredSpan(text, box, 1.0, 0, 0),),
+            code="not_shown",
+        )
+        for text, box in content.hidden_notes
+        if any(sum(map(str.isalpha, word)) >= _MIN_REPEAT for word in text.split())
+    ]
+
+
 def _under_picture(piece: _Piece, page: _Page) -> bool:
     box = piece.letters[0].char.bbox
     return any(intersect(box, image.bbox) for image in page.images)
@@ -1485,6 +1918,7 @@ def _covered_text(content: PageContent) -> list[Finding]:
         page.check_see_through()
         page.check_pictures()
         page.check_same_color()
+        page.check_seen()
         page.clear_reprints()
     except _TooMuchWork:
         gave_up = True
@@ -1529,6 +1963,7 @@ def detect_page(page: PageContent) -> list[Finding]:
     """Classify one page. Always returns at least one finding, leaks first."""
     findings = _covered_text(page) if page.spans else []
     findings += _hidden_layers(page)
+    findings += _hidden_notes(page)
     findings.sort(key=lambda f: f.verdict is not Verdict.FAKE_REDACTION)
     if page.error:
         # Reported alongside real findings, never instead of them

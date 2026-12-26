@@ -10,7 +10,7 @@ import pymupdf
 
 from .core.attachments import has_attachments
 from .core.detector import detect_page
-from .core.extractor import extract_page, read_letters
+from .core.extractor import extract_page, read_letters, text_trace
 from .core.fixer import FixedCopy, Progress, make_fixed_copy, readable_text
 from .core.loader import LoadError, load_bytes
 from .core.models import TOO_MUCH, Finding, Verdict
@@ -170,7 +170,7 @@ class Session:
             work.step()
             try:
                 loaded = self._doc.load_page(page - 1)
-                spans = read_letters(loaded, loaded.get_texttrace())
+                spans = read_letters(loaded, text_trace(loaded))
                 self._readable[page] = readable_text(spans, [])
             except Exception:  # noqa: BLE001 - its finding already says it is unreadable
                 self._readable[page] = ""

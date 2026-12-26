@@ -54,8 +54,17 @@ import pymupdf
 import pymupdf.mupdf as _mupdf
 
 from .detector import is_light, may_hide
-from .geometry import BBox, Point, Region, area, intersect, union
-from .models import TOO_MUCH, Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
+from .geometry import BBox, Grid, Point, Region, area, intersect, union
+from .models import (
+    CUTS_ONLY,
+    TOO_MUCH,
+    Char,
+    Color,
+    ImageBox,
+    PageContent,
+    ShapeObject,
+    TextSpan,
+)
 from .pixels import PagePixels
 from .workload import too_much
 
@@ -268,7 +277,7 @@ class _ReadingOrder:
     So of all letters at one origin only the last can have a glyph of its own there.
     """
 
-    _FLAGS = pymupdf.TEXT_ACCURATE_BBOXES | pymupdf.TEXT_PRESERVE_WHITESPACE
+    FLAGS = pymupdf.TEXT_ACCURATE_BBOXES | pymupdf.TEXT_PRESERVE_WHITESPACE
 
     def __init__(self, page: pymupdf.Page, painted: Counter) -> None:
         self._found: dict[tuple[int, int], list[_Known]] = defaultdict(list)
@@ -277,7 +286,7 @@ class _ReadingOrder:
         """Origins of letters already counted as part of the one before."""
         self._painted = painted
         self.last_order = self.last_line = 0
-        for block in page.get_text("rawdict", flags=self._FLAGS)["blocks"]:
+        for block in page.get_text("rawdict", flags=self.FLAGS)["blocks"]:
             for line in block.get("lines", ()):
                 self.last_line += 1
                 chars = [char for span in line["spans"] for char in span["chars"]]
@@ -361,6 +370,53 @@ def _glyphs(chars) -> list[tuple[str, tuple]]:
     return glyphs
 
 
+def _letters_that_only_cut(page: pymupdf.Page) -> list[dict]:
+    """Letters that paint nothing and only cut a shape out of what is painted next (text
+    mode 7). `get_texttrace()` leaves them out, but every program can copy them."""
+    everywhere = _mupdf.FzRect(-1e6, -1e6, 1e6, 1e6)
+    text = _mupdf.FzStextPage(everywhere)
+    options = _mupdf.FzStextOptions()
+    options.flags = _ReadingOrder.FLAGS
+    device = _mupdf.fz_new_stext_device(text, options)
+    for kind in ("fill_text", "stroke_text", "ignore_text"):
+        setattr(device.m_internal, kind, None)
+    turn = _mupdf.FzMatrix(*page.derotation_matrix)
+    # Not from a display list, because that leaves these letters out as well
+    _mupdf.fz_run_page(pymupdf._as_fz_page(page), device, turn, _mupdf.FzCookie())
+    _mupdf.fz_close_device(device)
+    return [
+        {
+            "seqno": -1,
+            "type": CUTS_ONLY,
+            "size": span["size"],
+            "dir": line["dir"],
+            "color": None,
+            "opacity": 1.0,
+            "bbox": span["bbox"],
+            "chars": [(ord(c["c"]), 0, c["origin"], c["bbox"]) for c in span["chars"]],
+        }
+        for block in pymupdf.TextPage(text).extractRAWDICT()["blocks"]
+        for line in block.get("lines", ())
+        for span in line["spans"]
+    ]
+
+
+def text_trace(page: pymupdf.Page) -> list[dict]:
+    """All text of a page in paint order. Letters without a place in that order, and
+    without paint of their own, come last."""
+    trace = page.get_texttrace()
+    cutting = _letters_that_only_cut(page)
+    if cutting:
+        # Text can be painted and cut at once, and then it is in both lists
+        known = {_ReadingOrder.key(c[2]) for span in trace for c in span["chars"]}
+        for span in cutting:
+            span["chars"] = [
+                c for c in span["chars"] if _ReadingOrder.key(c[2]) not in known
+            ]
+        trace += [span for span in cutting if span["chars"]]
+    return trace
+
+
 @dataclass(frozen=True, slots=True)
 class Glyph:
     """One painted glyph. Its place in the list is its number in `Char.glyphs`."""
@@ -383,7 +439,7 @@ def painted_glyphs(page: pymupdf.Page) -> list[Glyph]:
             float(span["size"]),
             (span["type"], span.get("color"), span.get("opacity")),
         )
-        for span in page.get_texttrace()
+        for span in text_trace(page)
         for text, raw in _glyphs(span["chars"])
     ]
 
@@ -552,7 +608,7 @@ def _rough_letters(raw: dict, glyphs) -> Iterator[Char]:
 
 def read_letters(page: pymupdf.Page, trace: list[dict]) -> Iterator[TextSpan]:
     """The runs of text with every letter in its place, which takes most of the time
-    a page needs. `trace` is the page's `get_texttrace()`."""
+    a page needs. `trace` is the page's `text_trace()`."""
     painted = Counter(
         _ReadingOrder.key(char[2])
         for span in trace
@@ -879,7 +935,7 @@ def _hidden_layers(page: pymupdf.Page, trace: list[dict]):
     with all_layers(page.parent) as changed:
         if not changed:
             return
-        everything = list(read_letters(page, page.get_texttrace()))
+        everything = list(read_letters(page, text_trace(page)))
     shown = read_letters(page, trace)
     known = Counter(_same_char(char) for span in shown for char in span.chars)
     for span in everything:
@@ -901,6 +957,120 @@ def page_images(page: pymupdf.Page) -> list[ImageBox]:
     if too_much(page):
         return []
     return _images(page, page.get_bboxlog())
+
+
+_NOT_SHOWN = pymupdf.PDF_ANNOT_IS_HIDDEN | pymupdf.PDF_ANNOT_IS_NO_VIEW
+
+
+def _hidden_notes(page: pymupdf.Page) -> Iterator[tuple[str, BBox]]:
+    """What comments and form fields say that are set to be hidden. No viewer shows
+    them, and every program that lists comments or fields does. MuPDF leaves some of
+    them out of its own list, so they are read from the file."""
+    listed = _mupdf.pdf_dict_gets(pymupdf._as_pdf_page(page).obj(), "Annots")
+    for i in range(_mupdf.pdf_array_len(listed)):
+        note = _mupdf.pdf_array_get(listed, i)
+
+        def value(key: str, note=note):
+            return _mupdf.pdf_dict_get_inheritable(note, _mupdf.pdf_new_name(key))
+
+        kind = _mupdf.pdf_to_name(value("Subtype"))
+        if not _mupdf.pdf_to_int(value("F")) & _NOT_SHOWN or kind == "Popup":
+            continue
+        if kind == "Widget" and _mupdf.pdf_to_name(value("FT")) not in ("Tx", "Ch"):
+            continue
+        text = _mupdf.pdf_to_text_string(value("V" if kind == "Widget" else "Contents"))
+        rect = _mupdf.pdf_to_rect(value("Rect"))
+        box = pymupdf.Rect(rect.x0, rect.y0, rect.x1, rect.y1)
+        yield text, _bbox(box * page.transformation_matrix)
+
+
+def _may_miss_something(content: PageContent, trace: list[dict]) -> bool:
+    """Is there a letter that does not show on the drawn page? Asked where the rules
+    see no reason to read the letters one by one, so it only has rough ones."""
+    pixels = content.pixels
+    if not isinstance(pixels, PagePixels):
+        return False
+    sight = pixels.sight
+    size = (0.0, 0.0, *pixels.size)
+    texts = {raw["seqno"] for raw in trace}
+    drawings: Grid | None = None
+    places: set[tuple] = set()
+    lines = Grid()
+    boxes_so_far: list[BBox] = []
+    for raw in trace:
+        if raw["type"] == CUTS_ONLY:
+            return True
+        if raw["type"] == 3 or (raw.get("opacity") or 0.0) <= 0.05:
+            continue
+        box = _bbox(raw["bbox"])
+        here = {(c[0], round(c[2][0]), round(c[2][1])) for c in raw["chars"]}
+        if not places.isdisjoint(here) and any(map(_is_letter, here & places)):
+            return True  # painted twice at one place, perhaps with other words
+        places |= here
+        parts = _lines_of(raw, box)
+        for part in parts:
+            for cell in lines.lists(part):
+                for index in cell:
+                    shared = intersect(part, boxes_so_far[index])
+                    if shared and _lies_on(shared, part, boxes_so_far[index]):
+                        return True
+            lines.add(len(boxes_so_far), part)
+            boxes_so_far.append(part)
+        if intersect(box, size) is None:
+            continue
+        if any(sight.has_faint(part, float(raw["size"]) or 1.0) for part in parts):
+            if drawings is None:
+                drawings = Grid()
+                for order, painted in enumerate(content.painted):
+                    if order not in texts:
+                        drawings.add(order, painted)
+            if any(
+                cell[-1] > raw["seqno"] and _any_meets(box, content.painted, cell, raw)
+                for cell in drawings.lists(box)
+                if cell
+            ):
+                return True
+        if not any(sight.is_odd(part, float(raw["size"])) for part in parts):
+            continue
+        boxes = [
+            char.bbox
+            for char in _rough_letters(raw, _glyphs(raw["chars"]))
+            if char.text[0].isalnum() and intersect(char.bbox, size)
+        ]
+        if sight.suspects(boxes) or any(not sight.has_ink(b) for b in boxes):
+            return True
+    return False
+
+
+def _lines_of(raw: dict, box: BBox) -> list[BBox]:
+    """One run can go on over several lines."""
+    if box[3] - box[1] <= 1.6 * raw["size"] or abs(raw["dir"][0]) < 0.99:
+        return (
+            [box] if any(chr(c[0]).isalnum() for c in raw["chars"] if c[0] > 0) else []
+        )
+    rows: dict[int, list[BBox]] = {}
+    for code, _, origin, place in raw["chars"]:
+        if _is_letter((code,)):
+            rows.setdefault(round(origin[1]), []).append(place)
+    return [union(row) for row in rows.values()]
+
+
+def _any_meets(box: BBox, painted: tuple[BBox, ...], cell, raw: dict) -> bool:
+    """Was one of these drawn over the text after it? A crowded spot counts without
+    asking, because one close look too many does no harm."""
+    if len(cell) > 100:
+        return True
+    return any(o > raw["seqno"] and intersect(box, painted[o]) for o in cell)
+
+
+def _lies_on(shared: BBox, *boxes: BBox) -> bool:
+    """Is one line of text written across the other, and not just close to it?"""
+    low = min(min(b[2] - b[0], b[3] - b[1]) for b in boxes)
+    return min(shared[2] - shared[0], shared[3] - shared[1]) > 0.6 * low
+
+
+def _is_letter(place: tuple) -> bool:
+    return 0 < place[0] <= _MAX_UNICODE and chr(place[0]).isalnum()
 
 
 def _redactions(page: pymupdf.Page):
@@ -943,7 +1113,8 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
         if too_much(page):
             return PageContent(page_number=page_number, error=TOO_MUCH)
         with _mupdf_errors() as errors:
-            trace = page.get_texttrace()
+            pixels = PagePixels(page.parent, page_number, _diagnostics_lock)
+            trace = text_trace(page)
             spans = tuple(_spans(trace))
             operations = page.get_bboxlog()
             images = _images(page, operations)
@@ -959,15 +1130,23 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
                 redactions=tuple(_redactions(page)),
                 painted=tuple(painted),
                 hidden_layers=tuple(_hidden_layers(page, trace)),
-                pixels=PagePixels(page.parent, page_number, _diagnostics_lock),
+                hidden_notes=tuple(_hidden_notes(page)),
+                pixels=pixels,
                 skimmed=True,
             )
-        if any(map(_has_block_letters, spans)) or may_hide(content):
+        if (
+            any(map(_has_block_letters, spans))
+            or may_hide(content)
+            or (spans and _may_miss_something(content, trace))
+        ):
             with _mupdf_errors() as more:
                 spans = tuple(read_letters(page, trace))
             errors += more
             shapes = (*content.shapes, *_block_letters(spans))
             content = replace(content, spans=spans, shapes=shapes, skimmed=False)
+            pixels.prepare()
+        else:
+            pixels.release()
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
         return PageContent(
             page_number=page_number,
@@ -997,5 +1176,8 @@ def extract_document(doc: pymupdf.Document) -> list[PageContent]:
                 )
             )
             continue
-        pages.append(extract_page(page, index + 1))
+        content = extract_page(page, index + 1)
+        if content.pixels:
+            content.pixels.release()  # the pictures of a long document need much room
+        pages.append(content)
     return pages
