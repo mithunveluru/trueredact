@@ -1004,7 +1004,9 @@ def _may_miss_something(content: PageContent, trace: list[dict]) -> bool:
             continue
         box = _bbox(raw["bbox"])
         here = {(c[0], round(c[2][0]), round(c[2][1])) for c in raw["chars"]}
-        if not places.isdisjoint(here) and any(map(_is_letter, here & places)):
+        if not places.isdisjoint(here) and any(
+            _is_letter(code) for code, *_ in here & places
+        ):
             return True  # painted twice at one place, perhaps with other words
         places |= here
         parts = _lines_of(raw, box)
@@ -1018,18 +1020,17 @@ def _may_miss_something(content: PageContent, trace: list[dict]) -> bool:
             boxes_so_far.append(part)
         if intersect(box, size) is None:
             continue
-        if any(sight.has_faint(part, float(raw["size"]) or 1.0) for part in parts):
-            if drawings is None:
-                drawings = Grid()
-                for order, painted in enumerate(content.painted):
-                    if order not in texts:
-                        drawings.add(order, painted)
-            if any(
-                cell[-1] > raw["seqno"] and _any_meets(box, content.painted, cell, raw)
-                for cell in drawings.lists(box)
-                if cell
-            ):
-                return True
+        if drawings is None:
+            drawings = Grid()
+            for order, painted in enumerate(content.painted):
+                if order not in texts:
+                    drawings.add(order, painted)
+        if any(
+            cell[-1] > raw["seqno"] and _any_meets(box, content.painted, cell, raw)
+            for cell in drawings.lists(box)
+            if cell
+        ) and any(sight.has_faint(part, float(raw["size"]) or 1.0) for part in parts):
+            return True
         if not any(sight.is_odd(part, float(raw["size"])) for part in parts):
             continue
         boxes = [
@@ -1045,12 +1046,10 @@ def _may_miss_something(content: PageContent, trace: list[dict]) -> bool:
 def _lines_of(raw: dict, box: BBox) -> list[BBox]:
     """One run can go on over several lines."""
     if box[3] - box[1] <= 1.6 * raw["size"] or abs(raw["dir"][0]) < 0.99:
-        return (
-            [box] if any(chr(c[0]).isalnum() for c in raw["chars"] if c[0] > 0) else []
-        )
+        return [box] if any(_is_letter(c[0]) for c in raw["chars"]) else []
     rows: dict[int, list[BBox]] = {}
     for code, _, origin, place in raw["chars"]:
-        if _is_letter((code,)):
+        if _is_letter(code):
             rows.setdefault(round(origin[1]), []).append(place)
     return [union(row) for row in rows.values()]
 
@@ -1069,8 +1068,9 @@ def _lies_on(shared: BBox, *boxes: BBox) -> bool:
     return min(shared[2] - shared[0], shared[3] - shared[1]) > 0.6 * low
 
 
-def _is_letter(place: tuple) -> bool:
-    return 0 < place[0] <= _MAX_UNICODE and chr(place[0]).isalnum()
+@lru_cache(maxsize=4096)
+def _is_letter(code: int) -> bool:
+    return 0 < code <= _MAX_UNICODE and chr(code).isalnum()
 
 
 def _redactions(page: pymupdf.Page):

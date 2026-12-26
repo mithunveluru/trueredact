@@ -101,6 +101,10 @@ def _both(*masks: bytes) -> int:
     return joined
 
 
+_Lines = list[tuple[list[int], BBox]]
+"""Numbers of boxes that follow each other, and the area of all of them."""
+
+
 class _Part:
     """A piece of the page: where it has ink, and where that ink changes nothing."""
 
@@ -124,10 +128,10 @@ class _Part:
             lost += self.lost.count(255, row + x0, row + x1)
         return ink, lost
 
-    def shares(self, boxes: Sequence[BBox], least: float) -> list[int]:
+    def shares(self, boxes: Sequence[BBox], lines: _Lines, least: float) -> list[int]:
         """The numbers of the boxes where at least this share of the ink is lost."""
         found = []
-        for line, area in _in_lines(boxes):
+        for line, area in lines:
             if self.count(area)[1]:
                 for number in line:
                     ink, lost = self.count(boxes[number])
@@ -159,6 +163,13 @@ class Visibility:
         self._paint = self._shown.this
         self._whole: _Part | None = None
         self._faint: _Part | None = None
+        self._asked: tuple[Sequence[BBox], _Lines] = ((), [])
+
+    def _lines(self, boxes: Sequence[BBox]) -> _Lines:
+        """Several questions follow each other about the same letters."""
+        if self._asked[0] is not boxes:
+            self._asked = boxes, list(_in_lines(boxes))
+        return self._asked[1]
 
     def _draw(self, area: BBox, scale: float, color: bool, thin: float = 0.0) -> tuple:
         """How much each pixel changes with the text, and how much ink of text it has.
@@ -269,7 +280,7 @@ class Visibility:
         """Boxes with text that changes the page less than its ink could. Then it is
         worth asking whether something was painted over it."""
         self.whole()
-        return self._faint.shares(boxes, 0.4) if self._faint else []
+        return self._faint.shares(boxes, self._lines(boxes), 0.4) if self._faint else []
 
     def has_faint(self, line: BBox, size: float) -> bool:
         """The same for any piece of a line about two letters long."""
@@ -293,12 +304,14 @@ class Visibility:
     def suspects(self, boxes: Sequence[BBox]) -> list[int]:
         """The numbers of the boxes that need a close look."""
         whole = self.whole()
-        return whole.shares(boxes, _ROUGH_SHARE) if whole.lost else []
+        return (
+            whole.shares(boxes, self._lines(boxes), _ROUGH_SHARE) if whole.lost else []
+        )
 
     def _without_ink(self, boxes: Sequence[BBox]) -> list[int]:
         whole = self.whole()
         found = []
-        for line, area in _in_lines(boxes):
+        for line, area in self._lines(boxes):
             columns = whole.columns(area)
             left = max(int(area[0] * whole.scale), whole.x)
             for number in line:
@@ -327,7 +340,7 @@ class Visibility:
         """Would these letters vanish if the thinnest lines were one dot wide?"""
         found = [False] * len(boxes)
         whole = self.whole()
-        close = whole.shares(boxes, _VEILED) if whole.lost else []
+        close = whole.shares(boxes, self._lines(boxes), _VEILED) if whole.lost else []
         shares = self._look_closely([boxes[i] for i in close], thin=_HAIRLINE)
         for i, share in zip(close, shares, strict=True):
             found[i] = share is not None and share >= _VEILED
