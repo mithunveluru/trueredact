@@ -280,3 +280,19 @@ def test_the_second_check_of_a_fix_knows_the_order():
 def test_a_box_that_viewers_draw_themselves():
     plain = cover(look=None, more="/IC[0 0 0]/C[0 0 0]/BS<</W 0>>")
     assert answer(build(field(), plain)) == LEAK
+
+
+def test_a_scan_paints_notes_only_under_the_lock(monkeypatch):
+    unlocked, runs = [], []
+    for name in ("pdf_run_annot", "pdf_run_page_contents"):
+        real = getattr(order._mupdf, name)
+
+        def watched(*args, name=name, real=real):
+            runs.append(name)
+            if not extractor._diagnostics_lock.locked():
+                unlocked.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(order._mupdf, name, watched)
+    scan(build(field(), cover()))
+    assert runs and unlocked == []
