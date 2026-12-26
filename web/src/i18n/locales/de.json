@@ -35,7 +35,9 @@
   "result.leak_no_count": "Verdeckter Text ist noch lesbar",
   "result.leak_lead": "Wer {file} öffnet, kann kopieren, was unter den Balken steht.",
   "result.uncertain": "Wir konnten nicht alles prüfen",
+  "result.not_shown": "Diese Datei enthält Text, den die Seite nicht zeigt",
   "result.uncertain_lead": "Sehen Sie sich die markierten Stellen in {file} selbst an, bevor Sie die Datei weitergeben.",
+  "result.unmarked_lead": "Sehen Sie die aufgelisteten Stellen in {file} selbst an, bevor Sie die Datei weitergeben.",
   "result.clean": "Kein verdeckter Text gefunden",
   "result.clean_lead": "Wir haben in {file} nach Text unter Balken gesucht und keinen gefunden.",
   "result.also_uncertain": {
@@ -67,6 +69,11 @@
   "list.readable": "Noch lesbar",
   "list.undecided": "Unklar",
   "list.page": "Seite {page}",
+  "list.unmarked": "Auf der Seite lässt sich das nicht markieren.",
+  "list.places": {
+    "one": "{n} Stelle",
+    "other": "{n} Stellen"
+  },
   "list.pages": "Seiten {pages}",
   "list.words": {
     "one": "{n} verdecktes Wort",
@@ -79,6 +86,9 @@
   "list.show_label": "Text von Stelle {number} zeigen",
   "list.hide_label": "Text von Stelle {number} verbergen",
   "list.include": "Auch entfernen",
+  "list.include_all": "Alle diese entfernen",
+  "list.each_show": "Jede Stelle auflisten",
+  "list.each_hide": "Liste schließen",
   "list.manual": "Muss von Hand korrigiert werden",
   "list.more": {
     "one": "{n} weitere zeigen",
@@ -108,7 +118,7 @@
   "why.order_unknown": "Die Datei sagt nicht klar, ob der Balken über oder unter den Wörtern liegt.",
   "why.blend_unknown": "Der Balken ist vielleicht durchsichtig, deshalb ist unklar, ob er die Wörter verdeckt.",
   "why.hidden_layer": "Die meisten Programme zeigen diese Ebene nicht an, aber jeder kann sie einschalten oder ihre Wörter kopieren.",
-  "why.not_shown": "Diese Wörter sind abgeschnitten oder stehen in einer verborgenen Notiz oder einem verborgenen Formularfeld. Andere können sie vielleicht noch kopieren.",
+  "why.not_shown": "Diese Wörter sind abgeschnitten oder stehen in einer verborgenen Notiz, einem verborgenen Formularfeld oder außerhalb der sichtbaren Seite. Andere können sie vielleicht noch kopieren.",
   "why.no_text": "Auf dieser Seite sind nur Bilder, wie bei einem Scan. Wörter in Bildern werden nicht geprüft.",
   "why.unreadable": "Ein Teil dieser Seite ist beschädigt oder ließ sich nicht öffnen. Es kann also verdeckten Text geben, den wir nicht gefunden haben.",
   "why.limit": "Wir haben vor dem Ende dieser Seite aufgehört. Es kann also verdeckten Text geben, den wir nicht gefunden haben.",

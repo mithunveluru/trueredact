@@ -35,7 +35,9 @@
   "result.leak_no_count": "Hidden text can still be read",
   "result.leak_lead": "Anyone who opens {file} can copy what is under the boxes.",
   "result.uncertain": "We could not check everything",
+  "result.not_shown": "This file holds text that the page does not show",
   "result.uncertain_lead": "Look at the marked places in {file} yourself before you share it.",
+  "result.unmarked_lead": "Look at the places listed for {file} yourself before you share it.",
   "result.clean": "No hidden text found",
   "result.clean_lead": "We looked for text hidden under boxes in {file} and found none.",
   "result.also_uncertain": {
@@ -67,6 +69,11 @@
   "list.readable": "Can still be read",
   "list.undecided": "Could not be decided",
   "list.page": "Page {page}",
+  "list.unmarked": "It cannot be marked on the page.",
+  "list.places": {
+    "one": "{n} place",
+    "other": "{n} places"
+  },
   "list.pages": "Pages {pages}",
   "list.words": {
     "one": "{n} hidden word",
@@ -79,6 +86,9 @@
   "list.show_label": "Show the text of spot {number}",
   "list.hide_label": "Hide the text of spot {number}",
   "list.include": "Remove this too",
+  "list.include_all": "Remove all of these",
+  "list.each_show": "List each place",
+  "list.each_hide": "Close the list",
   "list.manual": "Needs a manual fix",
   "list.more": {
     "one": "Show {n} more",
@@ -108,7 +118,7 @@
   "why.order_unknown": "The file does not say clearly whether the box lies over the words or under them.",
   "why.blend_unknown": "The box may be see-through, so we cannot tell whether it hides the words.",
   "why.hidden_layer": "Most programs do not show this layer, but anyone can switch it on or copy its words.",
-  "why.not_shown": "These words are cut off, or stand in a hidden note or form field. Others may still be able to copy them.",
+  "why.not_shown": "These words are cut off, or stand in a hidden note or form field, or outside the visible page. Others may still be able to copy them.",
   "why.no_text": "There are only pictures on this page, as in a scan. Words inside pictures are not checked.",
   "why.unreadable": "Part of this page is damaged or could not be opened, so there may be hidden text that we did not find.",
   "why.limit": "We stopped before the end of this page, so there may be hidden text that we did not find.",

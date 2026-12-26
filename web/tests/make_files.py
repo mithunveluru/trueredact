@@ -104,6 +104,17 @@ def _uncovered_too() -> bytes:
     return doc.tobytes()
 
 
+def _cropped(pages: int) -> bytes:
+    """A name above the visible part of each page, as print marks and notes often are."""
+    doc = pymupdf.open()
+    for number in range(1, pages + 1):
+        page = doc.new_page()
+        page.insert_text((60, 30), "Eleanor Whitcombe", fontsize=11)
+        page.insert_text((60, 120), f"Form, page {number}", fontsize=11)
+        page.set_cropbox(pymupdf.Rect(0, 60, page.rect.width, page.rect.height))
+    return doc.tobytes(deflate=True)
+
+
 def _heavy() -> bytes:
     """A leak, and a page the engine does not start to paint."""
     doc = pymupdf.open("pdf", generate_fixtures.ALL["fake_redacted"]())
@@ -117,6 +128,8 @@ EXTRA = {
     "heavy": _heavy,
     "close_lines": _close_lines,
     "uncovered_too": _uncovered_too,
+    "cropped": lambda: _cropped(1),
+    "cropped_100": lambda: _cropped(100),
     "ten_pages": lambda: _report(10),
     "hostile": _hostile,
     "scanned": _scanned,

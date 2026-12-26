@@ -37,7 +37,9 @@
   "result.leak_no_count": "Aún se puede leer texto oculto",
   "result.leak_lead": "Cualquiera que abra {file} puede copiar lo que hay bajo los recuadros.",
   "result.uncertain": "No pudimos revisarlo todo",
+  "result.not_shown": "Este archivo contiene texto que la página no muestra",
   "result.uncertain_lead": "Mira tú mismo los lugares marcados en {file} antes de compartirlo.",
+  "result.unmarked_lead": "Mira tú mismo los lugares de la lista de {file} antes de compartirlo.",
   "result.clean": "No se encontró texto oculto",
   "result.clean_lead": "Buscamos texto oculto bajo recuadros en {file} y no encontramos ninguno.",
   "result.also_uncertain": {
@@ -71,6 +73,12 @@
   "list.readable": "Aún se puede leer",
   "list.undecided": "No se pudo decidir",
   "list.page": "Página {page}",
+  "list.unmarked": "No se puede marcar en la página.",
+  "list.places": {
+    "one": "{n} lugar",
+    "many": "{n} lugares",
+    "other": "{n} lugares"
+  },
   "list.pages": "Páginas {pages}",
   "list.words": {
     "one": "{n} palabra oculta",
@@ -84,6 +92,9 @@
   "list.show_label": "Mostrar el texto del lugar {number}",
   "list.hide_label": "Ocultar el texto del lugar {number}",
   "list.include": "Quitar esto también",
+  "list.include_all": "Quitar todos estos",
+  "list.each_show": "Ver cada lugar",
+  "list.each_hide": "Cerrar la lista",
   "list.manual": "Hay que corregirlo a mano",
   "list.more": {
     "one": "Mostrar {n} más",
@@ -114,7 +125,7 @@
   "why.order_unknown": "El archivo no deja claro si el recuadro está encima o debajo de las palabras.",
   "why.blend_unknown": "El recuadro podría ser transparente, así que no sabemos si oculta las palabras.",
   "why.hidden_layer": "La mayoría de los programas no muestran esta capa, pero cualquiera puede activarla o copiar sus palabras.",
-  "why.not_shown": "Estas palabras están recortadas, o en una nota o un campo de formulario ocultos. Quizá otros aún puedan copiarlas.",
+  "why.not_shown": "Estas palabras están recortadas, en una nota o un campo de formulario ocultos, o fuera de la página visible. Quizá otros aún puedan copiarlas.",
   "why.no_text": "En esta página solo hay imágenes, como en un escaneo. Las palabras dentro de imágenes no se revisan.",
   "why.unreadable": "Una parte de esta página está dañada o no se pudo abrir, así que puede haber texto oculto que no encontramos.",
   "why.limit": "Paramos antes del final de esta página, así que puede haber texto oculto que no encontramos.",

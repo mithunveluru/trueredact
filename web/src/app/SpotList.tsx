@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import type { Finding } from '../engine'
-import { useI18n } from '../i18n'
-import { nameOf, whyOf, type Spot } from './Marks'
+import { useI18n, type TextKey } from '../i18n'
+import { areasOf, nameOf, whyOf, type Spot } from './Marks'
 
 const BATCH = 50
+/** More undecided places of one kind than this are one entry, with one decision. */
+const KIND = 5
 
 export function SpotList(props: {
   spots: Spot[]
@@ -16,6 +18,7 @@ export function SpotList(props: {
 }) {
   const { t } = useI18n()
   const { spots, shown, onShown } = props
+  const [listed, setListed] = useState<ReadonlySet<string>>(new Set())
   const withText = spots.filter(({ finding }) => finding.text)
   const allShown = withText.length > 0 && withText.every(({ finding }) => shown.has(finding.id))
   const groups = [
@@ -29,9 +32,10 @@ export function SpotList(props: {
         <button
           type="button"
           className="link show-all"
-          onClick={() =>
+          onClick={() => {
             onShown(new Set(allShown ? [] : withText.map(({ finding }) => finding.id)))
-          }
+            if (!allShown) setListed(new Set(withText.map(({ finding }) => nameOf(finding))))
+          }}
         >
           {t(allShown ? 'list.hide_all' : 'list.show_all')}
         </button>
@@ -39,10 +43,29 @@ export function SpotList(props: {
       {groups.map(({ title, verdict }) => {
         const mine = spots.filter(({ finding }) => finding.verdict === verdict)
         if (!mine.length) return null
+        const kinds = new Map<TextKey, Spot[]>()
+        for (const spot of verdict === 'uncertain' ? mine : []) {
+          const name = nameOf(spot.finding)
+          kinds.set(name, [...(kinds.get(name) ?? []), spot])
+        }
+        const large = [...kinds].filter(([, same]) => same.length > KIND)
+        const single = mine.filter(
+          ({ finding }) => !large.some(([name]) => name === nameOf(finding)),
+        )
         return (
           <section key={verdict} data-verdict={verdict}>
             <h2>{title}</h2>
-            <Batch {...props} spots={mine} />
+            {large.map(([name, same]) => (
+              <Kind
+                key={name}
+                {...props}
+                name={name}
+                spots={same}
+                open={listed.has(name)}
+                onOpen={() => setListed(toggled(listed, name))}
+              />
+            ))}
+            {single.length > 0 && <Batch {...props} spots={single} />}
           </section>
         )
       })}
@@ -64,6 +87,54 @@ export function SpotList(props: {
     </div>
   )
 }
+
+/** Many places of the same kind, often the same line on each page of a long file. */
+function Kind({
+  name,
+  open,
+  onOpen,
+  ...props
+}: Parameters<typeof SpotList>[0] & { name: TextKey; open: boolean; onOpen: () => void }) {
+  const { t, plural } = useI18n()
+  const { spots, included } = props
+  const ids = spots.filter(({ finding }) => finding.fixable).map(({ finding }) => finding.id)
+  const ticked = ids.filter((id) => included.has(id)).length
+  const unmarked = spots.every(({ finding }) => isUnmarked(finding))
+  return (
+    <div className="kind">
+      <h3 className="item-what">{t(name)}</h3>
+      <p className="item-where">{plural('list.places', spots.length)}</p>
+      {unmarked && <p className="item-where">{t('list.unmarked')}</p>}
+      {ids.length > 0 && (
+        <label className="tick">
+          <input
+            type="checkbox"
+            checked={ticked === ids.length}
+            ref={(box) => {
+              if (box) box.indeterminate = ticked > 0 && ticked < ids.length
+            }}
+            onChange={() => {
+              const next = new Set(included)
+              for (const id of ids) {
+                if (ticked < ids.length) next.add(id)
+                else next.delete(id)
+              }
+              props.onIncluded(next)
+            }}
+          />
+          {t('list.include_all')}
+        </label>
+      )}
+      <button type="button" className="button small" aria-expanded={open} onClick={onOpen}>
+        {t(open ? 'list.each_hide' : 'list.each_show')}
+      </button>
+      {open && <Batch {...props} />}
+    </div>
+  )
+}
+
+/** Words that are in the file, but nowhere on the visible page. */
+const isUnmarked = (finding: Finding) => !!finding.text && !areasOf(finding).length
 
 function Batch({ spots, ...props }: Parameters<typeof SpotList>[0]) {
   const { plural } = useI18n()
@@ -116,6 +187,7 @@ function Item({
           <span className="item-where">{t('list.page', { page: finding.page })}</span>
         </span>
       </button>
+      {isUnmarked(finding) && <p className="item-where">{t('list.unmarked')}</p>}
       {finding.text && (
         <div className="item-text">
           {!open && (

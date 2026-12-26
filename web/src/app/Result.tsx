@@ -10,7 +10,7 @@ import type {
 } from '../engine'
 import { known, useI18n } from '../i18n'
 import { ScanLight } from '../motion/ScanLight'
-import { Marks } from './Marks'
+import { areasOf, Marks } from './Marks'
 import { PageImage } from './PageImage'
 import { SpotList } from './SpotList'
 import { EngineLine } from './Start'
@@ -115,11 +115,19 @@ export function Result(props: {
     if (refused !== null) another.current?.focus()
   }, [refused])
 
+  const unmarked =
+    result.verdict === 'uncertain' && !result.findings.some((f) => areasOf(f).length > 0)
   const file = { file: <bdi>{props.file.name}</bdi> }
   const title = {
     leak: () =>
       result.hidden_words ? plural('result.leak', result.hidden_words) : t('result.leak_no_count'),
-    uncertain: () => t('result.uncertain'),
+    // Nothing was left unchecked then. The text is just not where anyone would see it.
+    uncertain: () =>
+      t(
+        result.findings.every(({ code }) => code === 'not_shown')
+          ? 'result.not_shown'
+          : 'result.uncertain',
+      ),
     clean: () => t('result.clean'),
   }[result.verdict]()
 
@@ -130,7 +138,7 @@ export function Result(props: {
           {title}
         </h1>
         <div className="lead">
-          <p>{rich(`result.${result.verdict}_lead`, file)}</p>
+          <p>{rich(unmarked ? 'result.unmarked_lead' : `result.${result.verdict}_lead`, file)}</p>
           {result.verdict === 'leak' && undecided.length > 0 && (
             <p className="unsure">{plural('result.also_uncertain', undecided.length)}</p>
           )}

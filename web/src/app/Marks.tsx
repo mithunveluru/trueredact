@@ -23,6 +23,9 @@ export const nameOf = (finding: Finding): TextKey =>
 export const whyOf = (finding: Finding): TextKey =>
   isUnsure(finding) ? 'why.covered_unsure' : known(`why.${finding.code}`, 'why.unknown')
 
+/** Where a finding is on its page. Empty if the words are not on the visible page at all. */
+export const areasOf = ({ cover, boxes }: Finding) => (cover.length ? cover : boxes)
+
 /** How long the light takes over a page with an answer. The spots appear as it passes. */
 const PASS_MS = 440
 
@@ -49,7 +52,7 @@ export function Marks(props: {
   return (
     <div className="marks" dir="ltr" aria-hidden="true" ref={marks}>
       {props.spots.map(({ number, finding }) => {
-        const areas = finding.cover.length ? finding.cover : finding.boxes
+        const areas = areasOf(finding)
         return areas.map((box, i) => (
           <div
             key={`${finding.id}-${i}`}

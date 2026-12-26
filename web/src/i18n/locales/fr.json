@@ -37,7 +37,9 @@
   "result.leak_no_count": "Du texte caché est encore lisible",
   "result.leak_lead": "Toute personne qui ouvre {file} peut copier ce qui est sous les cadres.",
   "result.uncertain": "Nous n’avons pas pu tout vérifier",
+  "result.not_shown": "Ce fichier contient du texte que la page n’affiche pas",
   "result.uncertain_lead": "Regardez vous-même les endroits marqués dans {file} avant de le partager.",
+  "result.unmarked_lead": "Regardez vous-même les endroits listés pour {file} avant de le partager.",
   "result.clean": "Aucun texte caché trouvé",
   "result.clean_lead": "Nous avons cherché du texte sous des cadres dans {file} et n’en avons pas trouvé.",
   "result.also_uncertain": {
@@ -71,6 +73,12 @@
   "list.readable": "Encore lisible",
   "list.undecided": "Incertain",
   "list.page": "Page {page}",
+  "list.unmarked": "Impossible de le marquer sur la page.",
+  "list.places": {
+    "one": "{n} endroit",
+    "many": "{n} endroits",
+    "other": "{n} endroits"
+  },
   "list.pages": "Pages {pages}",
   "list.words": {
     "one": "{n} mot caché",
@@ -84,6 +92,9 @@
   "list.show_label": "Afficher le texte de l’endroit {number}",
   "list.hide_label": "Masquer le texte de l’endroit {number}",
   "list.include": "Retirer aussi ce texte",
+  "list.include_all": "Retirer tous ceux-ci",
+  "list.each_show": "Lister chaque endroit",
+  "list.each_hide": "Fermer la liste",
   "list.manual": "À corriger à la main",
   "list.more": {
     "one": "Afficher {n} de plus",
@@ -114,7 +125,7 @@
   "why.order_unknown": "Le fichier ne dit pas clairement si le cadre est au-dessus ou au-dessous des mots.",
   "why.blend_unknown": "Le cadre est peut-être transparent, nous ne savons donc pas s’il cache les mots.",
   "why.hidden_layer": "La plupart des programmes n’affichent pas ce calque, mais tout le monde peut l’activer ou copier ses mots.",
-  "why.not_shown": "Ces mots sont coupés, ou se trouvent dans une note ou un champ de formulaire cachés. D’autres peuvent peut-être encore les copier.",
+  "why.not_shown": "Ces mots sont coupés, ou se trouvent dans une note ou un champ de formulaire cachés, ou en dehors de la page visible. D’autres peuvent peut-être encore les copier.",
   "why.no_text": "Cette page ne contient que des images, comme un scan. Les mots dans les images ne sont pas vérifiés.",
   "why.unreadable": "Une partie de cette page est endommagée ou n’a pas pu être ouverte, il peut donc y avoir du texte caché que nous n’avons pas trouvé.",
   "why.limit": "Nous nous sommes arrêtés avant la fin de cette page, il peut donc y avoir du texte caché que nous n’avons pas trouvé.",

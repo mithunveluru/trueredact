@@ -33,7 +33,9 @@
   "result.leak_no_count": "隠した文字がまだ読めます",
   "result.leak_lead": "{file}を開いた人は誰でも、黒塗りの下の文字をコピーできます。",
   "result.uncertain": "確認できなかった部分があります",
+  "result.not_shown": "このファイルには、ページに表示されない文字があります",
   "result.uncertain_lead": "共有する前に、{file}の印が付いた場所をご自身で見てください。",
+  "result.unmarked_lead": "共有する前に、{file}の一覧にある場所をご自分で確認してください。",
   "result.clean": "隠れた文字は見つかりませんでした",
   "result.clean_lead": "{file}で黒塗りの下に隠れた文字を探しましたが、見つかりませんでした。",
   "result.also_uncertain": {
@@ -63,6 +65,10 @@
   "list.readable": "まだ読めます",
   "list.undecided": "判断できませんでした",
   "list.page": "{page}ページ",
+  "list.unmarked": "ページ上に印を付けることはできません。",
+  "list.places": {
+    "other": "{n}か所"
+  },
   "list.pages": "{pages}ページ",
   "list.words": {
     "other": "隠れた言葉 {n}語"
@@ -74,6 +80,9 @@
   "list.show_label": "{number}番の文字を表示",
   "list.hide_label": "{number}番の文字を隠す",
   "list.include": "これも取り除く",
+  "list.include_all": "これらをすべて取り除く",
+  "list.each_show": "場所を1つずつ表示",
+  "list.each_hide": "一覧を閉じる",
   "list.manual": "手作業での修正が必要です",
   "list.more": {
     "other": "さらに{n}件を表示"
@@ -102,7 +111,7 @@
   "why.order_unknown": "黒塗りが言葉の上にあるのか下にあるのか、ファイルからははっきりしません。",
   "why.blend_unknown": "黒塗りが透けている可能性があり、言葉を隠しているか判断できません。",
   "why.hidden_layer": "ほとんどのソフトはこのレイヤーを表示しませんが、誰でも表示に切り替えたり、言葉をコピーしたりできます。",
-  "why.not_shown": "この言葉は切り取られているか、隠れたメモや入力欄にあります。ほかの人がまだコピーできるかもしれません。",
+  "why.not_shown": "この言葉は切り取られているか、隠れたメモや入力欄、または見えるページの外にあります。ほかの人がまだコピーできるかもしれません。",
   "why.no_text": "このページには、スキャンのように画像しかありません。画像の中の言葉は確認しません。",
   "why.unreadable": "このページの一部が壊れているか開けなかったため、見つけられなかった隠れた文字があるかもしれません。",
   "why.limit": "このページの途中で確認を止めたため、見つけられなかった隠れた文字があるかもしれません。",
