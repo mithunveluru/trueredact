@@ -29,6 +29,7 @@ which names you forgot to cover.
 | :- | :- |
 | **Hidden words can still be read** | There is text under a box. You are shown the text. |
 | **We could not check everything** | Something could not be decided. Look at the marked places yourself. |
+| **This file holds text that the page does not show** | Text is cut away, outside the page, or in a hidden comment. This is often harmless. Look at it yourself. |
 | **No hidden text found** | Nothing was found in the parts that were checked. It is not a promise about the whole file. |
 
 > **Did you use TrueRedact before 26 December 2026?** That version missed boxes over

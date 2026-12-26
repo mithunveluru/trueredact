@@ -59,7 +59,10 @@ The original file was not changed.
   than once.
 - **A place that cannot be fixed without harm** stays in the file. The copy is then called
   `file-partly-fixed.pdf`, and the output names the places that are left.
-- **If a check of the new copy fails**, no copy is written.
+- **If a check of the new copy fails, or cannot be made**, no copy is written. The last line
+  says why, for example that a font does not name its letters or that a page is too heavy.
+- **The same words can stand uncovered on another page.** They are not removed there, and `fix`
+  does not point this out. The window does. Search the new file for the words yourself.
 
 `--max-pages`, `--max-file-size-mb` and `-v` work as in `scan`.
 
