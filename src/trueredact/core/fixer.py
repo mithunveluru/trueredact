@@ -36,7 +36,15 @@ from .content import (
     string_readings,
     without_descriptions,
 )
-from .detector import _letter, _patch, detect_page
+from .detector import (
+    _HALF_LOST,
+    _invisible,
+    _letter,
+    _patch,
+    coverage,
+    detect_page,
+    is_legible,
+)
 from .extractor import (
     Glyph,
     _diagnostics_lock,
@@ -50,6 +58,7 @@ from .extractor import (
     page_images,
     painted_glyphs,
     read_letters,
+    text_trace,
 )
 from .geometry import BBox, intersect, union
 from .models import (
@@ -235,6 +244,25 @@ def _leaks(page: pymupdf.Page, content: PageContent) -> list[Finding]:
         for f in detect_page(_read_closely(page, content))
         if f.verdict is Verdict.FAKE_REDACTION
     ]
+
+
+def _left_hidden(
+    page: pymupdf.Page, content: PageContent, fixed: list[Finding]
+) -> set[int]:
+    """Numbers of the letters nobody can see now: all that leak, and at the places that
+    were fixed also those the detector is only unsure about."""
+    if content.skimmed:
+        return set()
+    places = [box for f in fixed for box in (*f.covers, *(c.bbox for c in f.covered))]
+    return {
+        n
+        for f in detect_page(_read_closely(page, content))
+        if f.code != "hidden_layer"
+        for c in f.covered
+        if f.verdict is Verdict.FAKE_REDACTION
+        or any(coverage(c.bbox, box) >= 0.5 for box in places)
+        for n in c.glyphs
+    }
 
 
 def _completed(
@@ -985,9 +1013,6 @@ def _in_lines(glyphs: list[Glyph]) -> str:
 
 # Removed words that are somewhere else on a page
 
-_READABLE = 3.0
-"""Type size in points. Smaller letters are dots to a reader."""
-
 
 def _is_copy(name: str) -> bool:
     return name.endswith("+copy")
@@ -1093,14 +1118,13 @@ class _View:
         self.letters = sorted(
             (
                 (char, span)
-                for span in read_letters(page, page.get_texttrace())
+                for span in read_letters(page, text_trace(page))
                 for char in span.chars
                 if not skip.intersection(char.glyphs)
             ),
             key=lambda pair: pair[0].order,
         )
         self.text, self._owner = _as_text([char for char, _ in self.letters])
-        self._size = page.cropbox
         self._pixels = PagePixels(doc, (page.number or 0) + 1, _diagnostics_lock)
         self._known: dict[int, bool] = {}
 
@@ -1109,28 +1133,42 @@ class _View:
 
     def shows(self, places: list[tuple[int, int]]) -> bool:
         letters = self.inside(places)
-        return sum(map(self._is_shown, letters)) >= 0.8 * len(letters)
-
-    def _is_shown(self, number: int) -> bool:
-        if number not in self._known:
-            self._known[number] = self._look(*self.letters[number])
-        return self._known[number]
-
-    def _look(self, char: Char, span: TextSpan) -> bool:
-        x, y = (char.bbox[0] + char.bbox[2]) / 2, (char.bbox[1] + char.bbox[3]) / 2
-        on_page = 0 <= x <= self._size.width and 0 <= y <= self._size.height
-        if not on_page or span.size < _READABLE:
+        self._look([n for n in letters if n not in self._known])
+        lines: dict[int, list[BBox]] = defaultdict(list)
+        for number in letters:
+            char, _ = self.letters[number]
+            lines[char.line].append(char.bbox)
+        if not all(map(is_legible, lines.values())):
             return False
-        letter = _letter(char, span)
-        if letter is None:
-            return True
-        patch = _patch(letter)
-        look = self._pixels.look(patch)
-        if look is None:
-            return span.render_mode != 3 and span.opacity > 0.05
-        return not look[0] or bool(
-            span.color and self._pixels.stands_out(patch, span.color)
-        )
+        return sum(self._known[n] for n in letters) >= 0.8 * len(letters)
+
+    def _look(self, numbers: list[int]) -> None:
+        """Does the letter itself change the page? Invisible ones only show if they
+        lie on a picture of the same text, as on a scan. Lines are no such picture."""
+        painted = []
+        for number in numbers:
+            char, span = self.letters[number]
+            box = char.bbox
+            middle = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, box[2], box[3]
+            letter = _letter(char, span)
+            self._known[number] = False
+            if not self._pixels.on_page(middle):
+                continue
+            if letter is None:
+                self._known[number] = True
+            elif _invisible(span):
+                patch = _patch(letter)
+                look = self._pixels.look(patch)
+                self._known[number] = (
+                    look is not None
+                    and not look[0]
+                    and not self._pixels.only_lines(patch)
+                )
+            else:
+                painted.append(number)
+        shares = self._pixels.lost([self.letters[n][0].bbox for n in painted])
+        for number, lost in zip(painted, shares, strict=True):
+            self._known[number] = lost is not None and lost < _HALF_LOST
 
 
 def _as_text(letters: list[Char]) -> tuple[str, list[int]]:
@@ -1687,14 +1725,12 @@ def _attempt(
                 reported[number] = {
                     n for n, at in enumerate(place) if stay[at] in change.reported
                 }
+                fixed = [f for name, f in pages[number].items() if name in todo]
                 if any(
-                    stay[place[n]] not in change.hidden
-                    for f in _leaks(after[number], content)
-                    for c in f.covered
-                    for n in c.glyphs
+                    n not in reported[number] and stay[place[n]] not in change.hidden
+                    for n in _left_hidden(after[number], content, fixed)
                 ):
                     failed |= here
-                fixed = [f for name, f in pages[number].items() if name in todo]
                 if _left_below(after[number], fixed) - reported[number]:
                     failed |= here
         if failed:

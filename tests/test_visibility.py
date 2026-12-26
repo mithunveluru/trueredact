@@ -350,6 +350,15 @@ FLAT = {
 def test_a_copy_nobody_can_read_is_no_excuse(how):
     data = build(f"0 g {BOX} f BT /helv 12 Tf {FLAT[how]} (John Smith) Tj ET")
     assert ("covered", NAME) in answer(data)
+    # The dots it leaves are on view, so removing them is left to a person
+    session = Session(data, max_pages=9, max_bytes=10_000_000)
+    session.scan_page(1)
+    result = session.fix([])
+    assert (result["ok"], result["manual"]) == (False, ["p1-1"])
+
+
+def text_of(data):
+    return pymupdf.open("pdf", data)[0].get_text()
 
 
 def test_a_copy_that_is_cut_away_or_off_the_page_is_no_excuse():
@@ -358,7 +367,24 @@ def test_a_copy_that_is_cut_away_or_off_the_page_is_no_excuse():
         "BT /helv 12 Tf 50 -50 Td (John Smith) Tj ET",
         "1 g BT /helv 12 Tf 50 200 Td (John Smith) Tj ET",
     ):
-        assert ("covered", NAME) in answer(build(f"0 g {BOX} f {hidden}")), hidden
+        data = build(f"0 g {BOX} f {hidden}")
+        assert ("covered", NAME) in answer(data), hidden
+        # What is still there is told, never silently left behind
+        fixed = fix(data)
+        assert "Smith" not in text_of(fixed)
+        assert answer(fixed) in ([], [("not_shown", NAME)])
+
+
+def test_an_invisible_copy_over_lines_goes_with_the_name():
+    rows = "".join(f"40 {y} m 300 {y} l " for y in range(190, 220, 5))
+    copy = "BT 3 Tr /helv 12 Tf 50 200 Td (John Smith) Tj ET"
+    fixed = fix(build(f"0 g {BOX} f 0.5 w 0 G {rows} S {copy}"))
+    assert "Smith" not in text_of(fixed)
+
+
+def test_a_readable_copy_on_the_page_is_still_told():
+    data = build(f"0 g {BOX} f BT /helv 12 Tf 50 100 Td (John Smith) Tj ET")
+    assert answer(data) == [("repeated", NAME)]
 
 
 def test_invisible_words_over_the_lines_of_a_table_are_hidden():
