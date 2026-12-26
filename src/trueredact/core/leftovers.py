@@ -117,6 +117,13 @@ def left_in(doc: pymupdf.Document, secrets: Iterable[Secret]) -> list[Found]:
     return list(search.found.items())
 
 
+def holds(data: bytes, secrets: Iterable[Secret]) -> bool:
+    """Whether one text on its own has one of the words in it."""
+    search = _Search(secrets)
+    search.look("", list(_ways(data)), "value")
+    return bool(search.found)
+
+
 # ------------------------------------------------------------------ what there is
 
 

@@ -63,7 +63,7 @@ from .extractor import (
     text_trace,
 )
 from .geometry import BBox, intersect, union
-from .leftovers import left_in
+from .leftovers import holds, left_in
 from .models import (
     Char,
     CoveredSpan,
@@ -1690,17 +1690,31 @@ def _write(
         for _ in range(_MAX_READINGS):
             if not _hide_elsewhere(doc, secrets, contents, True, job.rewritten):
                 break
-        return doc.tobytes(**_SAVE), changed
+        return _saved(doc, secrets), changed
     finally:
         doc.close()
 
 
-def _emptied(data: bytes, drawings: set[int]) -> bytes:
+_FILE_NUMBER = re.compile(rb"/ID ?\[ ?<\w*> ?<(\w*)>")
+
+
+def _saved(doc: pymupdf.Document, secrets: list[Secret]) -> bytes:
+    """Each copy gets a new random number at its end, which can spell a short name by
+    chance. Then it is written again. The check of the new file stays as it is."""
+    for _ in range(_MAX_READINGS):
+        data: bytes = doc.tobytes(**_SAVE)
+        numbers = _FILE_NUMBER.findall(data[-4096:])
+        if not any(holds(bytes.fromhex(n.decode()), secrets) for n in numbers):
+            break
+    return data
+
+
+def _emptied(data: bytes, drawings: set[int], secrets: list[Secret]) -> bytes:
     doc = pymupdf.open(stream=data, filetype="pdf")
     try:
         for xref in drawings:
             doc.update_stream(xref, b" ")
-        return doc.tobytes(**_SAVE)
+        return _saved(doc, secrets)
     finally:
         doc.close()
 
@@ -1715,7 +1729,7 @@ def _attempt(
     drawings = _unpainted(new, list(secrets))
     job.progress.step()
     if drawings:
-        new = _emptied(new, drawings)
+        new = _emptied(new, drawings, list(secrets))
     # From here on the new file is only looked at, never changed
     copy = FixedCopy(
         new, list(todo), [n for n in job.wanted if n in manual], True, True, True

@@ -1898,3 +1898,23 @@ def test_pieces_of_a_letter_that_has_a_name_need_none(pieces):
         x += width + (6 if width == 9 else 0)
     said = fixer._spelled(glyphs, set(range(len(glyphs))))
     assert not is_nameless(said)
+
+
+def test_a_file_number_that_spells_the_name_by_chance_is_drawn_again(monkeypatch):
+    """The program makes the number of 16 random bytes for each copy it writes."""
+    data = hidden_name("Łukasz Żak").tobytes()
+    save, saved = pymupdf.Document.tobytes, []
+
+    def unlucky(doc, *args, **kwargs):
+        new = save(doc, *args, **kwargs)
+        if not saved:
+            number = b"\x01\x02 zak \x03" + bytes(range(128, 136))
+            at = new.rindex(b"><", new.rindex(b"/ID")) + 2
+            new = new[:at] + number.hex().encode() + new[at + 32 :]
+        saved.append(new)
+        return new
+
+    monkeypatch.setattr(pymupdf.Document, "tobytes", unlucky)
+    _, answer = fix(data)
+    assert answer["ok"], answer["reason"]
+    assert len(saved) >= 2
