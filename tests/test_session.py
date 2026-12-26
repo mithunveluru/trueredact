@@ -7,6 +7,7 @@ import pymupdf
 import pytest
 from fixtures import generate_fixtures as fx
 
+from trueredact.core.detector import detect_document
 from trueredact.core.extractor import extract_document
 from trueredact.core.workload import too_much
 from trueredact.session import EngineError, Session
@@ -239,8 +240,9 @@ def test_a_page_with_far_too_much_is_not_started(case):
     assert session.render(2, 300).startswith(b"\x89PNG")
     assert Session(data, max_pages=9, max_bytes=10_000_000).render(2, 300)
     assert time.process_time() - started < 5
-    content = extract_document(pymupdf.open("pdf", data))[1]
-    assert content.error, "the command line does not call it clean either"
+    found = detect_document(extract_document(pymupdf.open("pdf", data)))
+    codes = [f.code for f in found if f.page_number == 2]
+    assert codes == ["limit"], "the command line says the same"
 
 
 def test_a_busy_page_is_still_read():

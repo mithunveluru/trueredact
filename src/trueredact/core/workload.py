@@ -20,7 +20,6 @@ Such a page takes about 5 seconds. The largest official page measured has 29,462
 
 MAX_BYTES = 10_000_000
 _MAX_DEPTH = 50
-TOO_MUCH = "there is too much on this page to check it"
 
 _GAP = rb"[\0\s]"
 _AFTER = rb"(?=[\0\s/\[(<\])>%]|$)"

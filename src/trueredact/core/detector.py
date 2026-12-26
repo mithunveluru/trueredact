@@ -24,6 +24,7 @@ from math import hypot, inf
 
 from .geometry import BBox, Grid, Point, area, coverage, intersect, union
 from .models import (
+    TOO_MUCH,
     Char,
     Color,
     CoveredSpan,
@@ -1531,10 +1532,9 @@ def detect_page(page: PageContent) -> list[Finding]:
     findings.sort(key=lambda f: f.verdict is not Verdict.FAKE_REDACTION)
     if page.error:
         # Reported alongside real findings, never instead of them
+        code = "limit" if page.error == TOO_MUCH else "unreadable"
         findings.append(
-            _page_note(
-                page, "unreadable", f"page could not be fully analysed: {page.error}"
-            )
+            _page_note(page, code, f"page could not be fully analysed: {page.error}")
         )
     elif not page.spans and page.images:
         # No text layer, and no OCR by design

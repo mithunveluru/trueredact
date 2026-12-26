@@ -55,9 +55,9 @@ import pymupdf.mupdf as _mupdf
 
 from .detector import is_light, may_hide
 from .geometry import BBox, Point, Region, area, intersect, union
-from .models import Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
+from .models import TOO_MUCH, Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
 from .pixels import PagePixels
-from .workload import TOO_MUCH, too_much
+from .workload import too_much
 
 _MAX_UNICODE = 0x10FFFF
 

@@ -122,6 +122,10 @@ class ImageBox:
     """Gradients report no usable box, so theirs is the whole page."""
 
 
+TOO_MUCH = "there is too much on this page to check it"
+"""The error of a page that was not even started."""
+
+
 @dataclass(frozen=True, slots=True)
 class PageContent:
     """Everything the detector needs about one page.

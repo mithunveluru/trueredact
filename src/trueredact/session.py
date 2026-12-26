@@ -10,8 +10,8 @@ from .core.detector import detect_page
 from .core.extractor import extract_page, read_letters
 from .core.fixer import FixedCopy, make_fixed_copy, readable_text
 from .core.loader import LoadError, load_bytes
-from .core.models import Finding, Verdict
-from .core.workload import TOO_MUCH, too_much
+from .core.models import TOO_MUCH, Finding, Verdict
+from .core.workload import too_much
 
 SCHEMA = 2
 
@@ -62,13 +62,8 @@ class Session:
             content = extract_page(loaded, page)
             self._saw_pictures = self._saw_pictures or bool(content.images)
             self._too_much[page] = content.error == TOO_MUCH
-            if self._too_much[page]:
-                found, findings = [], [_whole_page(page, "limit", TOO_MUCH)]
-            else:
-                found = [
-                    f for f in detect_page(content) if f.verdict is not Verdict.CLEAN
-                ]
-                findings = [_finding_to_dict(f, loaded) for f in found]
+            found = [f for f in detect_page(content) if f.verdict is not Verdict.CLEAN]
+            findings = [_finding_to_dict(f, loaded) for f in found]
             if not content.skimmed:
                 self._readable[page] = readable_text(content.spans, found)
         except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
