@@ -24,6 +24,7 @@ from pathlib import Path
 import pymupdf
 
 from .core import report_html, report_json
+from .core.attachments import has_attachments
 from .core.detector import detect_document
 from .core.extractor import extract_document, page_images
 from .core.loader import DEFAULT_MAX_FILE_SIZE_MB, DEFAULT_MAX_PAGES, LoadError, load
@@ -212,7 +213,7 @@ def _not_checked(doc: pymupdf.Document) -> list[str]:
     codes = []
     if any(has_picture(index) for index in range(doc.page_count)):
         codes.append("pictures")
-    if doc.embfile_count():
+    if has_attachments(doc):
         codes.append("attachments")
     details = dict(doc.metadata or {})
     if any(v for k, v in details.items() if k not in ("format", "encryption")):
@@ -317,6 +318,32 @@ _unfinished: set[Path] = set()
 """Files that are being written, for Ctrl+C to clean up."""
 
 
+def _clean_up_and_stop(*_) -> None:
+    for path in list(_unfinished):
+        path.unlink(missing_ok=True)
+    try:
+        os.write(2, b"stopped, the file was not written\n")
+    finally:
+        os._exit(EXIT_STOPPED)
+
+
+@contextmanager
+def _on_ctrl_c(action, *, instead_of) -> Iterator[None]:
+    """Handle Ctrl+C with `action` for a while. Any other handler than `instead_of`, or
+    none as under nohup, belongs to the caller and stays."""
+    if (
+        signal.getsignal(signal.SIGINT) is not instead_of
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+    signal.signal(signal.SIGINT, action)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, instead_of)
+
+
 def _write_new(data: bytes, target: Path, original: str, *, replace: bool) -> None:
     """Create `target`, as closed to other users as the original, whose text it may
     hold. Leaves nothing behind on failure. Never follows a link: with `replace` a new
@@ -326,22 +353,23 @@ def _write_new(data: bytes, target: Path, original: str, *, replace: bool) -> No
     path = target
     if replace:
         path = target.with_name(f".trueredact-{secrets.token_hex(8)}.tmp")
-    fd = os.open(path, flags, mode)
-    _unfinished.add(path)
-    try:
+    with _on_ctrl_c(_clean_up_and_stop, instead_of=signal.SIG_DFL):
+        fd = os.open(path, flags, mode)
+        _unfinished.add(path)
         try:
-            rest = memoryview(data)
-            while rest:
-                rest = rest[os.write(fd, rest) :]
+            try:
+                rest = memoryview(data)
+                while rest:
+                    rest = rest[os.write(fd, rest) :]
+            finally:
+                os.close(fd)
+            if replace:
+                path.replace(target)
+        except BaseException:
+            path.unlink()
+            raise
         finally:
-            os.close(fd)
-        if replace:
-            path.replace(target)
-    except BaseException:
-        path.unlink()
-        raise
-    finally:
-        _unfinished.discard(path)
+            _unfinished.discard(path)
 
 
 def _write_report(
@@ -464,7 +492,7 @@ _BY_HAND = (
 )
 _CHECKS = {
     "rescan": "A new check finds no hidden text in the fixed places",
-    "text_gone": "The removed words are no longer in the file",
+    "text_gone": "We searched the file for the removed words and found none left",
     "neighbours_kept": "All other text is still there",
 }
 _NOTES = {
@@ -579,7 +607,7 @@ def _run_fix(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - never show a raw traceback by default
         if args.verbose:
             _say(traceback.format_exc(), error=True)
-            _fail(f"unexpected {type(exc).__name__}: {exc}")
+        _fail(f"unexpected {type(exc).__name__}: {exc}")
         _say("re-run with -v for a full traceback", error=True)
         return EXIT_ERROR
     finally:
@@ -607,35 +635,6 @@ def _run_fix(args: argparse.Namespace) -> int:
     return EXIT_UNCERTAIN if left else EXIT_CLEAN
 
 
-@contextmanager
-def _ends_on_ctrl_c() -> Iterator[None]:
-    """End the process from the signal handler itself. Raising KeyboardInterrupt is not
-    enough, because Python drops it inside a destructor or a callback, and the scan
-    then went on. Only a single long call into MuPDF can still delay it."""
-
-    def stop(*_) -> None:
-        for path in list(_unfinished):
-            path.unlink(missing_ok=True)
-        try:
-            os.write(2, b"stopped, the check was not finished\n")
-        finally:
-            os._exit(EXIT_STOPPED)
-
-    before = signal.getsignal(signal.SIGINT)
-    # Another handler, or none as under nohup, belongs to the caller
-    if (
-        before is not signal.default_int_handler
-        or threading.current_thread() is not threading.main_thread()
-    ):
-        yield
-        return
-    signal.signal(signal.SIGINT, stop)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, before)
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         # Escape what the terminal cannot show, rather than crash on it
@@ -652,7 +651,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "ui":
             return _run_ui(args)  # stops its server first
-        with _ends_on_ctrl_c():
+        # Python runs its own handlers only between two steps of Python, and one call
+        # into MuPDF can take very long. The system ends the process at once.
+        with _on_ctrl_c(signal.SIG_DFL, instead_of=signal.default_int_handler):
             return _run_fix(args) if args.command == "fix" else _run_scan(args)
     except KeyboardInterrupt:
         _say("stopped, the check was not finished", error=True)

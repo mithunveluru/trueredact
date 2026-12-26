@@ -46,7 +46,7 @@ removed from 1 place(s):
 
 checked the new copy:
   passed  A new check finds no hidden text in the fixed places
-  passed  The removed words are no longer in the file
+  passed  We searched the file for the removed words and found none left
   passed  All other text is still there
 
 Still check yourself: names that were never covered.

@@ -372,41 +372,59 @@ def test_ctrl_c_during_a_scan_stops_quietly(leaky):
     assert child.stdout.readline() == b"scanning\n"
     child.send_signal(signal.SIGINT)
     out, err = child.communicate(timeout=20)
-    assert child.returncode == EXIT_STOPPED
-    assert b"Traceback" not in err
-    assert b"stopped" in err and b"clean" not in out
+    assert child.returncode == -signal.SIGINT, "a shell calls this 130"
+    assert err == b"" and b"clean" not in out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no SIGINT for a child there")
-@pytest.mark.parametrize("command", ["scan", "fix"])
-def test_one_ctrl_c_is_enough_even_where_the_interrupt_gets_lost(leaky, command):
-    """Python drops an interrupt that arrives inside a destructor or a callback."""
+@pytest.mark.parametrize("step", ["scan", "fix", "fixing"])
+def test_one_ctrl_c_ends_a_long_call_into_the_pdf_library(leaky, tmp_path, step):
+    """Python runs its own handlers only between two steps of Python. PyDLL keeps the
+    interpreter locked during the call, as PyMuPDF does."""
     code = (
-        "import sys, time\n"
+        "import ctypes, sys\n"
         "from trueredact import cli\n"
-        "def deaf(*args, **kwargs):\n"
+        "def stuck(*args, **kwargs):\n"
         "    print('working', flush=True)\n"
-        "    end = time.monotonic() + 10\n"
-        "    while time.monotonic() < end:\n"
-        "        try:\n"
-        "            time.sleep(0.1)\n"
-        "        except KeyboardInterrupt:\n"
-        "            pass\n"
-        "cli.build_report = cli.Session = deaf\n"
-        "sys.exit(cli.main(sys.argv[1:]))\n"
+        "    ctypes.PyDLL(None).sleep(10)\n"
+        "if sys.argv[1] == 'fixing':\n"
+        "    cli.Session.fix = stuck\n"
+        "else:\n"
+        "    cli.build_report = cli.Session = stuck\n"
+        "sys.exit(cli.main([sys.argv[1][:3].replace('sca', 'scan'), sys.argv[2]]))\n"
     )
     child = subprocess.Popen(
-        [sys.executable, "-c", code, command, leaky],
+        [sys.executable, "-c", code, step, leaky],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
     assert child.stdout.readline() == b"working\n"
+    time.sleep(0.2)
     started = time.monotonic()
     child.send_signal(signal.SIGINT)
     _, err = child.communicate(timeout=20)
     assert time.monotonic() - started < 1
-    assert child.returncode == EXIT_STOPPED
-    assert err == b"stopped, the check was not finished\n"
+    assert child.returncode == -signal.SIGINT
+    assert err == b""
+    assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGINT for a child there")
+def test_an_ignored_interrupt_stays_ignored(leaky):
+    """As under nohup, or in the background of a script."""
+    code = (
+        "import signal, sys\n"
+        "from trueredact import cli\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "real = cli.build_report\n"
+        "def report(*args):\n"
+        "    signal.raise_signal(signal.SIGINT)\n"
+        "    return real(*args)\n"
+        "cli.build_report = report\n"
+        "sys.exit(cli.main(['scan', sys.argv[1]]))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code, leaky], check=False)
+    assert result.returncode == EXIT_LEAK
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no SIGINT for a child there")
@@ -635,6 +653,36 @@ def test_a_scan_says_what_was_not_checked_like_fix_and_the_window(pdf, capsys, b
             assert words in said[0]
 
 
+def paperclip():
+    doc = pymupdf.open("pdf", fx.clean())
+    doc[0].add_file_annot((20, 20), b"hello", "notes.txt")
+    return doc.tobytes()
+
+
+def associated():
+    """How PDF/A-3 ties a file to the document, here without listing it by name."""
+    doc = pymupdf.open("pdf", fx.clean())
+    data, spec = doc.get_new_xref(), doc.get_new_xref()
+    doc.update_object(data, "<</Type/EmbeddedFile>>")
+    doc.update_stream(data, b"hello")
+    doc.update_object(spec, f"<</Type/Filespec/F(a.xml)/EF<</F {data} 0 R>>>>")
+    doc.xref_set_key(doc.pdf_catalog(), "AF", f"[{spec} 0 R]")
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize("build", [paperclip, associated, everything])
+def test_every_kind_of_attached_file_is_mentioned(pdf, capsys, build):
+    main(["scan", pdf("x.pdf", build())])
+    assert "attached files" in capsys.readouterr().out
+
+
+def test_files_are_not_mentioned_where_there_are_none(pdf, capsys):
+    doc = pymupdf.open("pdf", fx.clean())
+    doc[0].add_text_annot((20, 20), "a comment")
+    main(["scan", pdf("x.pdf", doc.tobytes())])
+    assert "attached files" not in capsys.readouterr().out
+
+
 # -------------------------------------------------------------------------- ui
 
 
@@ -788,7 +836,7 @@ def test_fix_writes_a_copy_without_the_hidden_text(leaky, tmp_path, capsys):
     assert f"page 1: {fx.SECRET!r}" in out, "it must say what was removed"
     for check in (
         "A new check finds no hidden text in the fixed places",
-        "The removed words are no longer in the file",
+        "We searched the file for the removed words and found none left",
         "All other text is still there",
     ):
         assert f"passed  {check}" in out
@@ -940,6 +988,20 @@ def test_fix_on_a_file_that_cannot_be_read(pdf, tmp_path, capsys, data):
     captured = capsys.readouterr()
     assert captured.err.startswith("error: ") and "Traceback" not in captured.err
     assert [p.name for p in tmp_path.iterdir()] == ["x.pdf"]
+
+
+@pytest.mark.parametrize("command", ["scan", "fix"])
+@pytest.mark.parametrize("verbose", [[], ["-v"]])
+def test_a_crash_gives_an_error_line(leaky, capsys, monkeypatch, command, verbose):
+    def crash(*args, **kwargs):
+        raise RuntimeError("no such thing")
+
+    monkeypatch.setattr(cli, "build_report", crash)
+    monkeypatch.setattr(cli.Session, "scan_page", crash)
+    assert main([command, leaky, *verbose]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "error: unexpected RuntimeError: no such thing\n" in err
+    assert ("Traceback" in err) == bool(verbose)
 
 
 def test_no_answer_ever_promises_safety(leaky, pdf, capsys):
