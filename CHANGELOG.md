@@ -14,10 +14,13 @@ some other covers. If it told you that nothing was found, check that file again.
 - **Download fixed copy**, and `trueredact fix` on the command line. Both write a new file
   without the hidden words and check it again before offering it. The words are also removed
   from the title, bookmarks, links and other places. If that cannot be checked, there is no
-  copy.
+  copy. Old versions of a covered scan are taken out too.
+- A fix names removed words and pictures that can still be seen on another page.
+  `trueredact fix` then ends with exit code 3.
 - `trueredact ui` opens the same app on your own computer.
 - `install.sh` for Linux and macOS, and a package that also installs on Windows.
-- A test with 428 generated files and locked answers. See [docs/ACCURACY.md](docs/ACCURACY.md).
+- A test with 530 files made by us and locked answers. 7 of 322 files with hidden text were
+  called clean. See [docs/ACCURACY.md](docs/ACCURACY.md).
 
 ### Better
 

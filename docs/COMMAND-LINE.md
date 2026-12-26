@@ -62,7 +62,19 @@ The original file was not changed.
 - **If a check of the new copy fails, or cannot be made**, no copy is written. The last line
   says why, for example that a font does not name its letters or that a page is too heavy.
 - **The same words can stand uncovered on another page.** They are not removed there.
-  `fix` names the words and the pages, and ends with exit code 3.
+  `fix` names the words and the pages, and ends with exit code 3:
+
+  ```text
+  THESE WORDS CAN STILL BE READ, nobody covered them there:
+    page 2: 'Ada Example'
+  They were not removed there.
+  ```
+
+  Ordinary words, such as "the", are not named and do not change the exit code. The line of
+  the check then says "found them only where they are uncovered".
+- **The same picture can be shown on another page**, with the hidden part uncovered. It is not
+  changed there. `fix` prints `THE SAME PICTURE IS SHOWN AGAIN` with the pages, and ends with
+  exit code 3.
 
 `--max-pages`, `--max-file-size-mb` and `-v` work as in `scan`.
 
@@ -90,10 +102,10 @@ py -P -m pip install "https://github.com/mithunveluru/trueredact/releases/downlo
 
 | Code | `scan` | `fix` |
 | -: | :- | :- |
-| 0 | nothing found, and every page could be checked | nothing is left of what was found |
+| 0 | nothing found, and every page could be checked | nothing is left of what was found, except ordinary words that stand uncovered elsewhere |
 | 1 | hidden text found | hidden text is still there |
 | 2 | could not run, a report name is taken, or a report could not be written | could not run, or the copy could not be written |
-| 3 | no leak found, but something could not be decided | undecided places are left, or removed words can still be read on another page |
+| 3 | no leak found, but something could not be decided | undecided places are left, or removed words or a covered picture can still be seen on another page |
 | 130 | stopped with Ctrl+C | stopped with Ctrl+C |
 
 Code 1 wins over 2 when a leak was found and only a report could not be written. Code 0

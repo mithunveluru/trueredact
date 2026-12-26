@@ -72,6 +72,8 @@ MuPDF repairs broken pages silently, so TrueRedact listens to its error messages
 2. The rest of the file is searched for the same words: every text, name, comment and
    stream, except for the list in `exempt.py` and data that is never opened, such as pictures
    and fonts. Words that a reader can still see on a page may stay, and are named.
+   Old versions of a picture that was blanked under a box are taken out as well, unless
+   another page shows them.
 3. The file is written completely new, without older versions.
 4. The new file is opened and checked: a new scan, a search for the removed words, and a
    comparison of letters and pixels with the original. A page that fails goes back to how
