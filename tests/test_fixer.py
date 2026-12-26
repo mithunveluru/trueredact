@@ -1909,8 +1909,12 @@ def test_a_file_number_that_spells_the_name_by_chance_is_drawn_again(monkeypatch
         new = save(doc, *args, **kwargs)
         if not saved:
             number = b"\x01\x02 zak \x03" + bytes(range(128, 136))
-            at = new.rindex(b"><", new.rindex(b"/ID")) + 2
-            new = new[:at] + number.hex().encode() + new[at + 32 :]
+            at = new.rindex(b"/ID")
+            # Some numbers are written as a string in round brackets
+            places = [x for x in fixer.tokens(new[at:]) if x[0] in ("string", "hex")]
+            _, start, end = places[1]
+            random = b"<" + number.hex().encode() + b">"
+            new = new[: at + start] + random + new[at + end :]
         saved.append(new)
         return new
 
