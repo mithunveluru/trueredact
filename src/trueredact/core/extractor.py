@@ -1110,7 +1110,9 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
     MuPDF surfaces malformed-stream failures as several unrelated exception types.
     """
     try:
-        if too_much(page):
+        with _diagnostics_lock:
+            heavy = too_much(page)
+        if heavy:
             return PageContent(page_number=page_number, error=TOO_MUCH)
         with _mupdf_errors() as errors:
             pixels = PagePixels(page.parent, page_number, _diagnostics_lock)

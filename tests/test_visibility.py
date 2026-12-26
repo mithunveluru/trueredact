@@ -12,6 +12,7 @@ import pytest
 import test_covers as covers
 from test_covers import BOX, HIGH, LEFT, LOW, RIGHT, WIDE, answer, build, picture
 
+from trueredact.core import extractor
 from trueredact.session import Session
 
 TALL = HIGH - LOW
@@ -437,3 +438,26 @@ def test_twice_the_letters_cost_at_most_about_three_times_as_much():
 
     small = min(cost(700) for _ in range(2))
     assert cost(1400) < 3 * small + 0.5
+
+
+def test_mupdf_reads_a_page_only_under_the_lock(monkeypatch):
+    """Its error log is shared. Unlocked, a broken page in one thread made a good page
+    in another thread look unreadable."""
+    lock, unlocked = extractor._diagnostics_lock, []
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+
+        def watched(*args, **kwargs):
+            if not lock.locked():
+                unlocked.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, watched)
+
+    watch(extractor, "too_much")
+    watch(pymupdf.Page, "get_displaylist")
+    for name in ("fz_run_page", "fz_run_display_list"):
+        watch(pymupdf.mupdf, name)
+    assert ("covered", NAME) in answer(build(f"0 g {BOX} f"))
+    assert unlocked == []
