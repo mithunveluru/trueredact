@@ -15,6 +15,7 @@ from .core.fixer import FixedCopy, Progress, make_fixed_copy, readable_text
 from .core.geometry import intersect
 from .core.loader import LoadError, load_bytes
 from .core.models import TOO_MUCH, Finding, Verdict
+from .core.order import display_list
 from .core.workload import too_much
 
 SCHEMA = 2
@@ -191,9 +192,11 @@ class Session:
             self._too_much[page] = too_much(loaded)
         if self._too_much[page]:
             return None
-        return loaded.get_pixmap(
-            matrix=pymupdf.Matrix(scale, scale), alpha=False
-        ).tobytes("png")
+        return (
+            display_list(loaded)
+            .get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=0)
+            .tobytes("png")
+        )
 
     def close(self) -> None:
         if not self._doc.is_closed:

@@ -296,3 +296,18 @@ def test_a_scan_paints_notes_only_under_the_lock(monkeypatch):
         monkeypatch.setattr(order._mupdf, name, watched)
     scan(build(field(), cover()))
     assert runs and unlocked == []
+
+
+def test_the_picture_of_a_page_shows_the_comment_over_the_field():
+    data = build(field(), cover())
+    session = Session(data, max_pages=9, max_bytes=10**7)
+    picture = pymupdf.Pixmap(session.render(1, 600))
+    page = pymupdf.open("pdf", data)[0]
+    scale = picture.width / page.rect.width
+    x0, y0, x1, y1 = SPOT
+    seen = {
+        picture.pixel(int(x * scale), int(y * scale))
+        for x in range(x0 + 2, x1 - 2)
+        for y in range(y0 + 2, y1 - 2)
+    }
+    assert seen == {(0, 0, 0)}, "the value must not show on top of the box"
