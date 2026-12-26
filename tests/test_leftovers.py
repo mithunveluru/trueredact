@@ -7,6 +7,7 @@ import re
 import pymupdf
 import pytest
 import test_covers as covers
+from fixtures.timing import assert_growth
 from test_fixer import NAME_BOX, REAL, add_stream, bar, fix, hidden_name, raw, text
 
 from trueredact.core import fixer
@@ -470,8 +471,7 @@ def test_the_check_takes_time_with_the_size_of_the_file():
         assert left_in(doc, secrets) == []
         return time.process_time() - started
 
-    small = min(cost(20) for _ in range(2))
-    assert cost(80) < 6 * small + 0.3
+    assert_growth(cost, 20, 80, 6, 0.3)
 
 
 def test_a_drawing_that_looks_different_afterwards_is_no_new_file(monkeypatch):
@@ -506,5 +506,4 @@ def test_lists_without_an_end_take_time_with_their_length():
                 pass
         return time.process_time() - started
 
-    small = min(cost(5_000) for _ in range(2))
-    assert cost(20_000) < 6 * small + 0.3
+    assert_growth(cost, 5_000, 20_000, 6, 0.3)

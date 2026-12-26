@@ -6,6 +6,7 @@ import time
 import pymupdf
 import pytest
 from fixtures import generate_fixtures as fx
+from fixtures.timing import assert_growth
 
 from trueredact.core.detector import detect_document
 from trueredact.core.extractor import extract_document
@@ -276,8 +277,7 @@ def test_counting_takes_time_with_the_size_of_the_file():
             too_much(page)
         return time.process_time() - started
 
-    small = min(cost(20_000) for _ in range(2))
-    assert cost(80_000) < 6 * small + 0.2
+    assert_growth(cost, 20_000, 80_000, 6, 0.2)
 
 
 def test_a_fix_tells_how_far_it_is():

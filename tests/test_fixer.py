@@ -16,6 +16,7 @@ import pymupdf
 import pytest
 import test_covers as covers
 from fixtures import generate_fixtures as fx
+from fixtures.timing import assert_growth
 from test_real_producers import REAL
 
 from trueredact.core import fixer
@@ -747,8 +748,7 @@ def test_the_cost_grows_with_the_page_and_not_faster():
         assert answer["ok"] and len(answer["removed"]) == count
         return time.process_time() - started
 
-    small = min(cost(250) for _ in range(2))
-    assert cost(500) < 3 * small + 0.5
+    assert_growth(cost, 250, 500, 3, 0.5)
 
 
 def test_the_same_name_in_a_spot_nobody_ticked_is_left_alone():
@@ -1010,9 +1010,7 @@ def test_the_cost_grows_with_the_pages_and_not_faster():
         assert len(session.fix([])["removed"]) == pages
         return time.process_time() - started
 
-    small = min(cost(8) for _ in range(2))
-    large = min(cost(32) for _ in range(2))
-    assert large < 5.5 * small + 0.5
+    assert_growth(cost, 8, 32, 5.5, 0.5)
 
 
 # ------------------------------------------------- files with something missing
@@ -1339,8 +1337,7 @@ def test_marks_in_the_content_are_read_in_time():
             rewrite_properties(part * count, lambda text: None)
         return time.process_time() - started
 
-    small = min(cost(20_000) for _ in range(2))
-    assert cost(80_000) < 6 * small + 0.2
+    assert_growth(cost, 20_000, 80_000, 6, 0.2)
 
 
 # ------------------------------------------- the same words written in another way
@@ -1871,8 +1868,7 @@ def test_reading_a_stream_in_every_way_takes_time_with_its_size(part):
         found_in(names, [text for text, _ in stream_readings(data)])
         return time.process_time() - started
 
-    small = min(cost(50_000) for _ in range(2))
-    assert cost(200_000) < 6 * small + 0.3
+    assert_growth(cost, 50_000, 200_000, 6, 0.3)
 
 
 def test_a_single_sign_without_a_name_is_no_word():

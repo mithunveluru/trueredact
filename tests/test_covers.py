@@ -9,6 +9,7 @@ import time
 
 import pymupdf
 import pytest
+from fixtures.timing import assert_growth
 
 from trueredact.core import report_json
 from trueredact.core.detector import detect_document
@@ -685,8 +686,7 @@ def test_twice_the_page_costs_at_most_about_three_times_as_much():
         scan(dense(count))
         return time.process_time() - started
 
-    small = min(cost(500) for _ in range(2))
-    assert cost(1000) < 3 * small + 0.3
+    assert_growth(cost, 500, 1000, 3, 0.3)
 
 
 def test_too_much_work_is_said_out_loud_and_keeps_what_was_found():
