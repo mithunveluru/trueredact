@@ -15,6 +15,11 @@ some other covers. If it told you that nothing was found, check that file again.
   without the hidden words and check it again before offering it. The words are also removed
   from the title, bookmarks, links and other places. If that cannot be checked, there is no
   copy. Old versions of a covered scan are taken out too.
+- A fixed copy takes the name out of a scan also when the cover is a pattern, a gradient, thin
+  lines or a scribble.
+- A fixed copy also takes out letters drawn as shapes under a cover, and letters that no text
+  uses any more from most fonts. `trueredact fix` prints a note if a font can still hint at some
+  letters.
 - A fix names removed words and pictures that can still be seen on another page.
   `trueredact fix` then ends with exit code 3.
 - `trueredact ui` opens the same app on your own computer.
@@ -37,11 +42,17 @@ some other covers. If it told you that nothing was found, check that file again.
 - Finds text under covers that no rule describes, such as many thin lines, patterns or a cover
   made of small pictures, by checking whether each letter really shows on the page.
 - Comments and form fields are painted in the order that the file gives.
+- Covers on layers are judged by the settings that most programs follow. Where programs
+  disagree because of a rule, the answer is "could not check".
+- Pages with their own scale are read rightly. Before, visible lines could be taken for text
+  that does not show.
+- Finds names under thin lines, bars or dots in a scan with recognised text.
 - An old value under a similar new one comes back whole.
 - Text that the page does not show is now "could not check": cut away, outside the visible
   page, or in a hidden comment or field.
 - Pages that could not be checked are listed next to the leaks.
-- Small files that would keep the program busy for hours are refused.
+- Small files that would keep the program busy for hours are refused. Some long damaged files
+  are read much faster.
 - Attached files are noticed behind a paperclip on a page too.
 
 ### Changed

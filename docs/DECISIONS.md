@@ -28,6 +28,9 @@ the painting order. Writing our own reader would mean rebuilding a PDF interpret
 order. That was wrong. `get_image_info()['number']` is only a running number, but
 `get_bboxlog()` lists pictures in the same sequence as text and shapes.
 
+**Second correction.** The numbers of shapes were taken as they came. But `get_drawings()`
+skips empty paths, and `get_bboxlog()` counts them. The numbers are corrected now.
+
 **Consequences.** This is how MuPDF behaves, not something it promises. Tests pin it, and
 every page is checked before its pictures are ordered. If the order is unclear, the answer
 is uncertain.
@@ -146,6 +149,18 @@ MuPDF uses. Then open the new file and check it again. Offer it only if the chec
 
 **Consequences.** A place that cannot be fixed cleanly is left for the user and named. The
 original is never changed. Attached files are not opened.
+
+## Letters that stay keep their number in the font
+
+**Context.** Some programs number the letters of a font in the order in which they first come
+up. After a name is gone, this order can still hint at some of its letters.
+
+**Decision.** Take unused letters out of the font, leave the numbers of the others, and say so in
+a note when the order still tells something.
+
+**Consequences.** Giving all letters new numbers would end the hint, but we have not done
+it. The user is told to export the document again, see
+[LIMITS.md](LIMITS.md#what-a-fixed-copy-can-still-tell).
 
 ## Removed words are searched for everywhere
 
