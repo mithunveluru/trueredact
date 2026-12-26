@@ -53,6 +53,7 @@
   "result.tick_to_fix": "Cochez un endroit ci-dessous pour retirer son texte dans une copie corrigée.",
   "result.no_fix_title": "Pas de copie corrigée cette fois",
   "result.no_fix_body": "Le nouveau fichier n’a pas passé nos contrôles, nous ne le proposons donc pas. Retirez le texte dans le programme qui a créé le PDF, puis vérifiez-le de nouveau ici.",
+  "result.no_fix_unread": "Ce fichier n’a pas pu être lu ou vérifié entièrement, nous ne proposons donc pas de copie. Retirez le texte dans le programme qui a créé le PDF, puis vérifiez-le de nouveau ici.",
   "result.another": "Vérifier un autre fichier",
   "not_checked.pictures": "le texte dans les images",
   "not_checked.attachments": "les fichiers joints",
@@ -96,6 +97,7 @@
   "page.previous": "Page précédente",
   "page.next": "Page suivante",
   "page.failed": "Cette page ne peut pas être affichée.",
+  "page.heavy": "Cette page contient trop d’éléments pour être affichée.",
   "fixed.title": "Vérifié de nouveau. Le texte caché a disparu.",
   "fixed.title_undecided": "Vérifié de nouveau. Les endroits lisibles sont corrigés.",
   "fixed.title_manual": {

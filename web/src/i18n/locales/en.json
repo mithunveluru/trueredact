@@ -50,6 +50,7 @@
   "result.tick_to_fix": "Tick a place below to remove its text in a fixed copy.",
   "result.no_fix_title": "No fixed copy this time",
   "result.no_fix_body": "The new file did not pass our checks, so we are not offering it. Remove the text in the program that made the PDF, then check it again here.",
+  "result.no_fix_unread": "This file could not be read or checked completely, so we are not offering a copy. Remove the text in the program that made the PDF, then check it again here.",
   "result.another": "Check another file",
   "not_checked.pictures": "text inside pictures",
   "not_checked.attachments": "attached files",
@@ -91,6 +92,7 @@
   "page.previous": "Previous page",
   "page.next": "Next page",
   "page.failed": "This page cannot be shown.",
+  "page.heavy": "There is too much on this page to show it.",
   "fixed.title": "Checked again. The hidden text is gone.",
   "fixed.title_undecided": "Checked again. The readable places are fixed.",
   "fixed.title_manual": {

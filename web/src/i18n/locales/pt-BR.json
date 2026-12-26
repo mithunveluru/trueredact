@@ -53,6 +53,7 @@
   "result.tick_to_fix": "Marque um ponto abaixo para remover o texto dele em uma cópia corrigida.",
   "result.no_fix_title": "Sem cópia corrigida desta vez",
   "result.no_fix_body": "O novo arquivo não passou nas nossas verificações, por isso não o oferecemos. Remova o texto no programa que criou o PDF e verifique de novo aqui.",
+  "result.no_fix_unread": "Não foi possível ler ou verificar este arquivo por completo, por isso não oferecemos uma cópia. Remova o texto no programa que criou o PDF e verifique de novo aqui.",
   "result.another": "Verificar outro arquivo",
   "not_checked.pictures": "texto dentro de imagens",
   "not_checked.attachments": "arquivos anexados",
@@ -96,6 +97,7 @@
   "page.previous": "Página anterior",
   "page.next": "Próxima página",
   "page.failed": "Não é possível mostrar esta página.",
+  "page.heavy": "Há coisas demais nesta página para mostrá-la.",
   "fixed.title": "Verificado de novo. O texto oculto sumiu.",
   "fixed.title_undecided": "Verificado de novo. Os pontos legíveis estão corrigidos.",
   "fixed.title_manual": {

@@ -50,6 +50,7 @@
   "result.tick_to_fix": "Haken Sie unten eine Stelle an, um ihren Text in einer korrigierten Kopie zu entfernen.",
   "result.no_fix_title": "Diesmal keine korrigierte Kopie",
   "result.no_fix_body": "Die neue Datei hat unsere Kontrollen nicht bestanden, deshalb bieten wir sie nicht an. Entfernen Sie den Text im Programm, mit dem das PDF erstellt wurde, und prüfen Sie es hier erneut.",
+  "result.no_fix_unread": "Diese Datei konnte nicht vollständig gelesen oder geprüft werden, deshalb bieten wir keine Kopie an. Entfernen Sie den Text in dem Programm, mit dem das PDF erstellt wurde, und prüfen Sie es dann hier noch einmal.",
   "result.another": "Andere Datei prüfen",
   "not_checked.pictures": "Text in Bildern",
   "not_checked.attachments": "angehängte Dateien",
@@ -91,6 +92,7 @@
   "page.previous": "Vorige Seite",
   "page.next": "Nächste Seite",
   "page.failed": "Diese Seite kann nicht gezeigt werden.",
+  "page.heavy": "Auf dieser Seite ist zu viel, um sie anzuzeigen.",
   "fixed.title": "Erneut geprüft. Der verdeckte Text ist weg.",
   "fixed.title_undecided": "Erneut geprüft. Die lesbaren Stellen sind korrigiert.",
   "fixed.title_manual": {

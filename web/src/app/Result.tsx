@@ -28,7 +28,7 @@ export function Result(props: {
   const [passing, setPassing] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
   const [included, setIncluded] = useState<ReadonlySet<string>>(new Set())
-  const [fixing, setFixing] = useState<'no' | 'busy' | 'refused'>('no')
+  const [fixing, setFixing] = useState<'no' | 'busy' | 'refused' | 'unread'>('no')
   const document = useRef<HTMLDivElement>(null)
   const here = useRef(false)
   useEffect(() => {
@@ -69,7 +69,7 @@ export function Result(props: {
       // Someone who has left this file does not want it back.
       if (!here.current) return
       if (done.file) props.onFixed(done)
-      else setFixing('refused')
+      else setFixing(done.reason ? 'unread' : 'refused')
     } catch (error) {
       if (here.current) props.onFail(error)
     }
@@ -135,10 +135,10 @@ export function Result(props: {
           </p>
         </div>
         <div role="alert">
-          {fixing === 'refused' && (
+          {(fixing === 'refused' || fixing === 'unread') && (
             <div className="notice">
               <h2>{t('result.no_fix_title')}</h2>
-              <p>{t('result.no_fix_body')}</p>
+              <p>{t(fixing === 'unread' ? 'result.no_fix_unread' : 'result.no_fix_body')}</p>
             </div>
           )}
         </div>

@@ -53,6 +53,7 @@
   "result.tick_to_fix": "Marca un lugar de abajo para quitar su texto en una copia corregida.",
   "result.no_fix_title": "Esta vez no hay copia corregida",
   "result.no_fix_body": "El archivo nuevo no pasó nuestras comprobaciones, así que no lo ofrecemos. Quita el texto en el programa que creó el PDF y vuelve a revisarlo aquí.",
+  "result.no_fix_unread": "Este archivo no se pudo leer o revisar por completo, así que no ofrecemos una copia. Quita el texto en el programa que creó el PDF y vuelve a revisarlo aquí.",
   "result.another": "Revisar otro archivo",
   "not_checked.pictures": "texto dentro de imágenes",
   "not_checked.attachments": "archivos adjuntos",
@@ -96,6 +97,7 @@
   "page.previous": "Página anterior",
   "page.next": "Página siguiente",
   "page.failed": "No se puede mostrar esta página.",
+  "page.heavy": "Hay demasiado en esta página para mostrarla.",
   "fixed.title": "Revisado de nuevo. El texto oculto ya no está.",
   "fixed.title_undecided": "Revisado de nuevo. Los lugares legibles están corregidos.",
   "fixed.title_manual": {

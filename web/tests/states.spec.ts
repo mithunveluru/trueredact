@@ -201,6 +201,20 @@ Session.fix = _refuse`,
   await inEveryLook(page, 'no fixed copy')
 })
 
+test('a page that is too heavy says so, and why there is no fixed copy', async ({ page }) => {
+  await page.goto('./')
+  await checked(page, pdf('heavy'))
+  await expect(page.locator('.page img')).toBeVisible()
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText('There is too much on this page to show it.')).toBeVisible()
+  await expect(page.locator('.page img')).toHaveCount(0)
+  await inEveryLook(page, 'heavy page')
+  await primary(page).click()
+  await expect(page.getByRole('alert')).toContainText('could not be read or checked completely')
+  await expect(page.getByRole('alert')).not.toContainText('did not pass')
+  await inEveryLook(page, 'no copy could be made')
+})
+
 test('a copy that still leaks says so and is not handed over on its own', async ({ page }) => {
   await breakEngine(
     page,

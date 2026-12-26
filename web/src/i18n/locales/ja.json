@@ -47,6 +47,7 @@
   "result.tick_to_fix": "下の場所にチェックを入れると、修正済みコピーでその文字を取り除きます。",
   "result.no_fix_title": "今回は修正済みコピーを作れませんでした",
   "result.no_fix_body": "新しいファイルがこちらの確認に通らなかったため、お渡ししません。PDFを作ったソフトで文字を削除してから、もう一度ここで確認してください。",
+  "result.no_fix_unread": "このファイルは完全には読み取りや確認ができなかったため、コピーはお渡ししません。PDFを作ったソフトで文字を取り除いてから、ここでもう一度チェックしてください。",
   "result.another": "別のファイルを確認",
   "not_checked.pictures": "画像の中の文字",
   "not_checked.attachments": "添付ファイル",
@@ -86,6 +87,7 @@
   "page.previous": "前のページ",
   "page.next": "次のページ",
   "page.failed": "このページは表示できません。",
+  "page.heavy": "このページは内容が多すぎて表示できません。",
   "fixed.title": "もう一度確認しました。隠れた文字はなくなりました。",
   "fixed.title_undecided": "もう一度確認しました。読めた場所は修正済みです。",
   "fixed.title_manual": {

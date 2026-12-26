@@ -81,7 +81,17 @@ def _tall_box() -> bytes:
     return doc.tobytes()
 
 
+def _heavy() -> bytes:
+    """A leak, and a page the engine does not start to paint."""
+    doc = pymupdf.open("pdf", generate_fixtures.ALL["fake_redacted"]())
+    page = doc.new_page()
+    page.draw_rect((9, 9, 18, 18), fill=(0, 0, 0))
+    doc.update_stream(page.get_contents()[0], b"9 9 9 9 re f " * 400_000)
+    return doc.tobytes(deflate=True)
+
+
 EXTRA = {
+    "heavy": _heavy,
     "ten_pages": lambda: _report(10),
     "hostile": _hostile,
     "scanned": _scanned,

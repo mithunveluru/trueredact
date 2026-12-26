@@ -70,6 +70,8 @@ export interface FixReport {
   /** Spots whose text is still in the new file. `ok` is false while a leak is among them. */
   manual: string[]
   notes: NoteCode[]
+  /** English, for the command line. Not empty when no copy could be made or checked. */
+  reason: string
 }
 
 export interface FixResult extends FixReport {
