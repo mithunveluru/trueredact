@@ -56,7 +56,6 @@ from .extractor import (
     _mupdf_errors,
     _rough_letters,
     _span,
-    all_layers,
     extract_page,
     mark_areas,
     page_images,
@@ -65,6 +64,7 @@ from .extractor import (
     text_trace,
 )
 from .geometry import BBox, intersect, union
+from .layers import all_layers, layers_of
 from .leftovers import holding, left_in
 from .models import (
     ALIKE,
@@ -2015,6 +2015,7 @@ class _Job:
         secrets = list(dict.fromkeys(s for said in self.said.values() for s in said))
         findings = [*self.wanted.values(), *self.others]
         doc = pymupdf.open(stream=self.data, filetype="pdf")
+        layers_of(doc)
         try:
             self.seen, self.copies = _copies(
                 doc,
@@ -2099,6 +2100,7 @@ def _write(
     doc = pymupdf.open(stream=job.data, filetype="pdf")
     try:
         contents = _contents(doc)
+        layers = layers_of(doc)
         for number, findings in job.on_pages(todo).items():
             kept = [f for f in manual.values() if f.page_number == number + 1]
             others = [f for f in job.others if f.page_number == number + 1]
@@ -2113,6 +2115,7 @@ def _write(
             job.progress.step()
         if failed:
             raise _CannotFix(failed)
+        layers.restore()  # from here on this is the file that is saved
         job.check_names(todo)
         _forget_structure(
             doc,
@@ -2227,6 +2230,7 @@ def _attempt(
     showing = {number for numbers in shown.values() for number in numbers}
     before = pymupdf.open(stream=job.data, filetype="pdf")
     after = pymupdf.open(stream=new, filetype="pdf")
+    layers_of(before), layers_of(after)
     try:
         marks_left = False
         for number in range(before.page_count):

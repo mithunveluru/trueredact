@@ -52,6 +52,87 @@ class PaintOrder:
         return self._new[number] if number >= 0 else number
 
 
+class _Colourless(_mupdf.FzDevice2):
+    """Counts the paint operations and notes those in a colour called None."""
+
+    _KINDS = (
+        *("fill_path", "stroke_path", "fill_text", "stroke_text", "ignore_text"),
+        *("fill_shade", "fill_image", "fill_image_mask"),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        for kind in self._KINDS:
+            getattr(self, f"use_virtual_{kind}")()
+        self.count = 0
+        self.found: list[int] = []
+
+    def _path(self, space) -> None:
+        if space and space.type == _SEPARATION:
+            inks = range(space.n)
+            if all(_mupdf.ll_fz_colorspace_colorant(space, i) == "None" for i in inks):
+                self.found.append(self.count)
+        self.count += 1
+
+    def fill_path(self, ctx, path, even_odd, ctm, space, *_) -> None:
+        self._path(space)
+
+    def stroke_path(self, ctx, path, stroke, ctm, space, *_) -> None:
+        self._path(space)
+
+    def fill_text(self, ctx, *_) -> None:
+        self.count += 1
+
+    def stroke_text(self, ctx, *_) -> None:
+        self.count += 1
+
+    def ignore_text(self, ctx, *_) -> None:
+        self.count += 1
+
+    def fill_shade(self, ctx, *_) -> None:
+        self.count += 1
+
+    def fill_image(self, ctx, *_) -> None:
+        self.count += 1
+
+    def fill_image_mask(self, ctx, *_) -> None:
+        self.count += 1
+
+
+_SEPARATION = 7
+
+
+def colourless(page: pymupdf.Page, place: "PaintOrder") -> frozenset[int]:
+    """The places in the paint order of shapes in the colour None. The standard says that
+    it leaves no mark, and MuPDF paints it."""
+    pdf = pymupdf._as_pdf_document(page.parent)
+    drawings = [_mupdf.pdf_load_object(pdf, x[0]) for x in page.get_xobjects()]
+    held = [_mupdf.pdf_dict_gets(one, "Resources") for one in drawings]
+    held.append(
+        _mupdf.pdf_dict_get_inheritable(
+            pymupdf._as_pdf_page(page).obj(), _mupdf.pdf_new_name("Resources")
+        )
+    )
+    if not any(map(_has_no_colour, held)):
+        return frozenset()
+    device = _Colourless()
+    _mupdf.fz_run_page(
+        pymupdf._as_fz_page(page), device, _mupdf.FzMatrix(), _mupdf.FzCookie()
+    )
+    _mupdf.fz_close_device(device)
+    return frozenset(place[number] for number in device.found)
+
+
+def _has_no_colour(resources) -> bool:
+    spaces = _mupdf.pdf_dict_gets(resources, "ColorSpace")
+    for i in range(_mupdf.pdf_dict_len(spaces)):
+        inks = _mupdf.pdf_array_get(_mupdf.pdf_dict_get_val(spaces, i), 1)
+        first = _mupdf.pdf_array_get(inks, 0) if _mupdf.pdf_is_array(inks) else inks
+        if _mupdf.pdf_to_name(first) == "None":
+            return True
+    return False
+
+
 def display_list(page: pymupdf.Page) -> pymupdf.DisplayList:
     """All a page paints, in the order of the file."""
     mixed = _mixed(page)

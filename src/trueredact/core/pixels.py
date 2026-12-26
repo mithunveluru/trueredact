@@ -4,7 +4,8 @@ Geometry decides most cases. The rendered page settles the rest: pictures, unusu
 blending, and text in the same colour as what lies behind it.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from functools import lru_cache
 from math import dist
 from operator import sub
@@ -75,11 +76,22 @@ def _lab(red: int, green: int, blue: int) -> tuple[float, float, float]:
     return 116 * y - 16, 500 * (x - y), 200 * (y - z)
 
 
+View = Callable[[], AbstractContextManager]
+
+
 class PagePixels:
     """Renders at most three times, and only if somebody asks."""
 
-    def __init__(self, doc: pymupdf.Document, page_number: int, lock: Lock) -> None:
+    def __init__(
+        self,
+        doc: pymupdf.Document,
+        page_number: int,
+        lock: Lock,
+        view: View = nullcontext,
+    ) -> None:
+        """Inside of `view()` the document shows the layers that are asked about."""
         self._doc = doc
+        self._view = view
         self._lock = lock
         self._index = page_number - 1
         self._with: tuple | None = None
@@ -94,7 +106,8 @@ class PagePixels:
     @property
     def sight(self) -> Visibility:
         if self._sight is None:
-            self._sight = Visibility(self._doc.load_page(self._index), self._lock)
+            with self._view():
+                self._sight = Visibility(self._doc.load_page(self._index), self._lock)
         return self._sight
 
     def prepare(self) -> None:
@@ -126,7 +139,7 @@ class PagePixels:
         rect = page.cropbox
         size = max(rect.width * rect.height, 1.0)
         scale = min(_SCALE, (_MAX_PIXELS / size) ** 0.5)
-        with self._lock:
+        with self._lock, self._view():
             # Characters are measured before rotation, so the picture is too
             matrix = page.derotation_matrix * pymupdf.Matrix(scale, scale)
             clip = pymupdf.Rect(area) * page.rotation_matrix if area else None

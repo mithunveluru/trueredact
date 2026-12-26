@@ -42,9 +42,9 @@ MuPDF ever reworded a message, reinstating the CLEAN-on-corrupt bug.
 
 import threading
 import unicodedata
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import pairwise
@@ -55,6 +55,7 @@ import pymupdf.mupdf as _mupdf
 
 from .detector import is_light, may_hide, sticks_out
 from .geometry import BBox, Grid, Point, Region, area, intersect, union
+from .layers import all_layers, layers_of
 from .models import (
     CUTS_ONLY,
     TOO_MUCH,
@@ -65,8 +66,8 @@ from .models import (
     ShapeObject,
     TextSpan,
 )
-from .order import PaintOrder
-from .pixels import PagePixels
+from .order import PaintOrder, colourless
+from .pixels import PagePixels, View
 from .workload import too_much
 
 _MAX_UNICODE = 0x10FFFF
@@ -932,22 +933,6 @@ def _images(page: pymupdf.Page, operations, place: PaintOrder) -> list[ImageBox]
     ]
 
 
-@contextmanager
-def all_layers(doc: pymupdf.Document) -> Iterator[bool]:
-    """Every layer switched on for as long as the block runs. Nothing is written to
-    the file. Yields False if there was nothing to switch on."""
-    pdf = pymupdf._as_pdf_document(doc)
-    count = _mupdf.pdf_count_layers(pdf)
-    off = [i for i in range(count) if not _mupdf.pdf_layer_is_enabled(pdf, i)]
-    for layer in off:
-        _mupdf.pdf_enable_layer(pdf, layer, 1)
-    try:
-        yield bool(off)
-    finally:
-        for layer in off:
-            _mupdf.pdf_enable_layer(pdf, layer, 0)
-
-
 def _hidden_layers(page: pymupdf.Page, trace: list[dict]):
     """The text that only appears once every layer is switched on."""
     with all_layers(page.parent) as changed:
@@ -1133,14 +1118,71 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
     abort the scan of the rest of the document, but it must also not silently look
     like an empty (and therefore clean) page. The catch is broad on purpose —
     MuPDF surfaces malformed-stream failures as several unrelated exception types.
+
+    Where viewers can show different layers, `other` has the page with those that fewer
+    of them show.
     """
+    try:
+        layers = layers_of(page.parent)
+        content = _extract(page, page_number, nullcontext)
+        if not layers.differ or content.error == TOO_MUCH:
+            return content
+        shown = page.get_bboxlog()
+        trace = text_trace(page)
+        with layers.by_notes():
+            if page.get_bboxlog() == shown:
+                return content
+            other = _extract(page, page_number, layers.by_notes)
+            numbers = _numbers_in(trace, text_trace(page))
+        return replace(
+            content, other=_renumbered(other, numbers), disputed=layers.disputed
+        )
+    except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
+        return PageContent(page_number, error=f"{type(exc).__name__}: {exc}")
+
+
+def _numbers_in(trace: list[dict], other: list[dict]) -> dict[int, int]:
+    """For the number of each glyph in the `other` list its number in the first one, if
+    it is there as well."""
+    known: dict[tuple, deque[int]] = defaultdict(deque)
+
+    def each(spans: list[dict]) -> Iterator[tuple[int, tuple]]:
+        glyphs = (glyph for span in spans for glyph in _glyphs(span["chars"]))
+        for number, (text, raw) in enumerate(glyphs):
+            yield number, (text, *_ReadingOrder.key(raw[2]))
+
+    for number, key in each(trace):
+        known[key].append(number)
+    return {number: known[key].popleft() for number, key in each(other) if known[key]}
+
+
+def _renumbered(content: PageContent, numbers: dict[int, int]) -> PageContent:
+    """The same page with the glyph numbers of the first look. Letters that were not
+    there are left out: that look has them as text on a hidden layer."""
+    if content.skimmed:
+        return content
+    spans = []
+    for span in content.spans:
+        chars = tuple(
+            replace(char, glyphs=glyphs)
+            for char in span.chars
+            if (glyphs := tuple(numbers[n] for n in char.glyphs if n in numbers))
+        )
+        if chars:
+            spans.append(replace(span, chars=chars))
+    return replace(content, spans=tuple(spans))
+
+
+def _extract(page: pymupdf.Page, page_number: int, view: View) -> PageContent:
+    """The page with the layers that show now. `view` shows them again, for when a
+    question about the drawn page comes later."""
     try:
         with _diagnostics_lock:
             heavy = too_much(page)
         if heavy:
             return PageContent(page_number=page_number, error=TOO_MUCH)
         with _mupdf_errors() as errors:
-            pixels = PagePixels(page.parent, page_number, _diagnostics_lock)
+            pixels = PagePixels(page.parent, page_number, _diagnostics_lock, view)
             operations = page.get_bboxlog()
             place = PaintOrder(page, len(operations))
             trace = text_trace(page)
@@ -1165,6 +1207,7 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
                 redactions=tuple(_redactions(page)),
                 painted=tuple(painted),
                 fields=place.fields,
+                colourless=colourless(page, place),
                 hidden_layers=tuple(_hidden_layers(page, trace)),
                 hidden_notes=tuple(_hidden_notes(page)),
                 pixels=pixels,
@@ -1220,5 +1263,7 @@ def extract_document(doc: pymupdf.Document) -> list[PageContent]:
         content = extract_page(page, index + 1)
         if content.pixels:
             content.pixels.release()  # the pictures of a long document need much room
+        if content.other and content.other.pixels:
+            content.other.pixels.release()
         pages.append(content)
     return pages

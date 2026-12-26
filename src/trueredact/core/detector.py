@@ -21,7 +21,7 @@ import unicodedata
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import groupby, pairwise
 from math import dist, inf
@@ -463,7 +463,7 @@ class _Page:
         for index, cover in enumerate(self.covers):
             self.grid.add(index, cover.box)
 
-    def _over(self, letter: _Letter) -> list[int]:
+    def _over(self, letter: _Letter, without: set[int] | None = None) -> list[int]:
         """Covers painted with or after the letter that touch it, topmost first."""
         box, order = letter.char.bbox, letter.span.paint_order
         found = set()
@@ -473,6 +473,8 @@ class _Page:
                 if cover.order < order:
                     break
                 self.spend()
+                if without and index in without:
+                    continue
                 other = cover.box
                 if (
                     other[0] < box[2]
@@ -581,6 +583,24 @@ class _Page:
             for letter in letters:
                 if letter.state == _HIDDEN and self._open_height(letter) > 0:
                     letter.state = _PARTLY
+
+    def check_colours(self) -> None:
+        """A shape in the colour None is there for some viewers and not for others."""
+        orders = self.page.colourless
+        unsure = {i for i, cover in enumerate(self.covers) if cover.order in orders}
+        for letter in self.letters if unsure else ():
+            if letter.state not in (_HIDDEN, _PARTLY) or unsure.isdisjoint(
+                letter.covers
+            ):
+                continue
+            sure = [
+                i
+                for i in self._over(letter, unsure)
+                if self.covers[i].order > letter.span.paint_order
+            ]
+            if not sure or self._share(letter, sure)[0] < COVERED:
+                # Taken for a box that may be see-through, whatever the drawn page shows
+                letter.state, letter.pale = _BLEND, True
 
     def find_labels(self) -> None:
         """Letters printed on one removal box and then hidden by the next one.
@@ -2231,6 +2251,7 @@ def _covered_text(content: PageContent) -> list[Finding]:
                 break
             page.classify()
         page.check_cut_lines()
+        page.check_colours()
         page.find_labels()
         page.check_see_through()
         page.check_pictures()
@@ -2278,6 +2299,77 @@ def _page_note(page: PageContent, code: str, reason: str) -> Finding:
 
 def detect_page(page: PageContent) -> list[Finding]:
     """Classify one page. Always returns at least one finding, leaks first."""
+    if page.other is None:
+        return _judge(page)
+    found = _both_looks(page, _judge(page), _judge(page.other))
+    found.sort(key=lambda f: f.verdict is not Verdict.FAKE_REDACTION)
+    return found
+
+
+def _both_looks(
+    page: PageContent, first: list[Finding], other: list[Finding]
+) -> list[Finding]:
+    """One answer where viewers do not show the same layers. `first` goes by the plain
+    settings of the file, as most viewers do, so what is hidden there is hidden. What
+    only the other look hides, or what is not settled at all, nobody can say."""
+
+    def hidden(findings: list[Finding]) -> set[int]:
+        return {
+            n
+            for f in findings
+            if f.verdict is Verdict.FAKE_REDACTION
+            for c in f.covered
+            for n in c.glyphs
+        }
+
+    in_both = hidden(first) & hidden(other)
+    known = {
+        n
+        for f in first
+        if f.code != "hidden_layer"
+        for c in f.covered
+        for n in c.glyphs
+    }
+    found = []
+    for finding in first:
+        leak = finding.verdict is Verdict.FAKE_REDACTION
+        if finding.verdict is Verdict.CLEAN:
+            continue
+        if leak and page.disputed and not hidden([finding]) <= in_both:
+            finding = _only_some_viewers(finding)
+        found.append(finding)
+    codes = {f.code for f in found}
+    for finding in other:
+        if finding.verdict is Verdict.CLEAN or (
+            not finding.covered and finding.code in codes
+        ):
+            continue
+        if finding.code != "hidden_layer" and finding.covered:
+            new = tuple(
+                c for c in finding.covered if not c.glyphs or not known >= {*c.glyphs}
+            )
+            if not new:
+                continue
+            finding = _only_some_viewers(replace(finding, covered=new))
+        elif finding in found:
+            continue
+        found.append(finding)
+    return found or first
+
+
+def _only_some_viewers(finding: Finding) -> Finding:
+    return replace(
+        finding,
+        verdict=Verdict.UNCERTAIN,
+        code="order_unknown",
+        reason=(
+            "the file has layers that not every program shows. Some hide this text and "
+            "others do not, but anyone can copy it"
+        ),
+    )
+
+
+def _judge(page: PageContent) -> list[Finding]:
     findings = _covered_text(page) if page.spans else []
     findings += _outside(page, findings)
     findings += _hidden_layers(page)

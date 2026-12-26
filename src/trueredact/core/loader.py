@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pymupdf
 
+from .layers import layers_of
+
 DEFAULT_MAX_FILE_SIZE_MB = 100
 DEFAULT_MAX_PAGES = 500
 
@@ -106,5 +108,5 @@ def _check_document(
     if doc.page_count == 0:
         doc.close()
         raise LoadError(f"document has no pages: {name}", "damaged")
-
+    layers_of(doc)
     return doc

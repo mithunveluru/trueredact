@@ -182,6 +182,9 @@ class PageContent:
     """The box of every paint operation, indexed by paint order."""
     fields: frozenset[int] = frozenset()
     """The paint orders of form fields, where some viewers paint all fields last."""
+    colourless: frozenset[int] = frozenset()
+    """The paint orders of shapes in the colour None. The standard says that it leaves no
+    mark, but some viewers paint it."""
     hidden_layers: tuple[TextSpan, ...] = ()
     """Text on layers that are switched off, which the page as shown does not have."""
     hidden_notes: tuple[tuple[str, BBox], ...] = ()
@@ -190,6 +193,10 @@ class PageContent:
     """Set where nothing on the page could hide any text. Reading single letters is slow,
     so the spans then hold whole runs, and rough letters only for light text."""
     pixels: Pixels | None = field(default=None, compare=False, repr=False)
+    other: "PageContent | None" = None
+    """The same page with the layers that some viewers show and most do not."""
+    disputed: bool = False
+    """Is it hard to say which of the two looks is the usual one?"""
     error: str | None = None
     """Set when extraction failed. Keeps "we could not read this page" distinct
     from "this page was empty" — the former must never be reported as clean."""
