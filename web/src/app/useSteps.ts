@@ -19,10 +19,13 @@ interface Entry {
  */
 export function useSteps(show: (step: Step) => boolean) {
   const entry = useRef<Entry>({ step: 0, back: 0 })
+  /** On the way to the start. A second click must not go back twice, out of the site. */
+  const leaving = useRef(false)
 
   useEffect(() => {
     const mark = () => history.replaceState(entry.current, '')
     const moved = () => {
+      leaving.current = false
       const next = history.state as Entry | null
       if (!next) {
         // A link to a page to read, or away from it.
@@ -63,7 +66,9 @@ export function useSteps(show: (step: Step) => boolean) {
 
   /** Back to the start. `show` hears about it. */
   const leave = useCallback(() => {
-    if (entry.current.back) history.go(-entry.current.back)
+    if (leaving.current) return
+    leaving.current = entry.current.back > 0
+    if (leaving.current) history.go(-entry.current.back)
     else show(0)
   }, [show])
 

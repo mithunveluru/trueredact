@@ -26,10 +26,15 @@ export const ready = (page: Page) =>
   expect(page.locator('.engine-line')).toHaveAttribute('data-state', 'ready')
 
 export async function choose(page: Page, path: string) {
-  // An answer has no file input of its own. Its button leads back to the start.
+  // An answer has no file input of its own. Its button leads back to the start. The page can
+  // already be on its way there, so a button that goes away is looked for again.
   const another = page.locator('[data-verdict] .actions .button').last()
-  if (await another.isVisible()) await another.click()
-  await page.locator('input[type=file]').setInputFiles(path)
+  const input = page.locator('input[type=file]')
+  await expect(async () => {
+    if (!(await input.count())) await another.click({ timeout: 1000 })
+    await expect(input).toBeAttached({ timeout: 1000 })
+  }).toPass()
+  await input.setInputFiles(path)
 }
 
 /** Lets go of real files over the page, as a person does with a mouse. */

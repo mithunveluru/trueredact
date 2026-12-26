@@ -117,6 +117,20 @@ test('another file starts over, and back then leaves the site', async ({ page })
   await expect(page).toHaveURL('about:blank')
 })
 
+test('two quick clicks on another file do not leave the site', async ({ page }) => {
+  await page.goto('about:blank')
+  await page.goto('./')
+  await checked(page, 'public/example.pdf')
+  // Both before the browser has gone back, as with a double click on a slow machine.
+  await page.getByRole('button', { name: 'Check another file' }).evaluate((button) => {
+    ;(button as HTMLElement).click()
+    ;(button as HTMLElement).click()
+  })
+  await page.waitForTimeout(500)
+  await expect(view(page, 'start')).toBeVisible()
+  await checked(page, 'public/example.pdf')
+})
+
 test('a reload closes the file, and the steps still work', async ({ page }) => {
   await page.goto('./')
   await checked(page, 'public/example.pdf')
