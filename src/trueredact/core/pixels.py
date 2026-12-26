@@ -13,6 +13,7 @@ from threading import Lock
 import pymupdf
 
 from .geometry import BBox, intersect, union
+from .order import display_list
 from .visibility import Visibility
 
 _SCALE = 2.0
@@ -110,8 +111,8 @@ class PagePixels:
             # Characters are measured before rotation, so the picture is too
             matrix = page.derotation_matrix * pymupdf.Matrix(scale, scale)
             clip = pymupdf.Rect(area) * page.rotation_matrix if area else None
-            pixmap = page.get_pixmap(
-                matrix=matrix, colorspace=colorspace, alpha=False, clip=clip
+            pixmap = display_list(page).get_pixmap(
+                matrix=matrix, colorspace=colorspace, alpha=0, clip=clip
             )
         return (
             pixmap.samples,

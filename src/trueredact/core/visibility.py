@@ -18,6 +18,7 @@ import pymupdf
 import pymupdf.mupdf as _mupdf
 
 from .geometry import BBox, intersect, union
+from .order import display_list
 
 _LETTERS = ("fill_text", "stroke_text")
 _REST = (
@@ -160,7 +161,7 @@ class Visibility:
         self._size = (0.0, 0.0, page.cropbox.width, page.cropbox.height)
         self._turn = page.derotation_matrix
         with lock:  # else an error here is taken for one of another thread's page
-            self._shown = page.get_displaylist(annots=1)
+            self._shown = display_list(page)
         self._paint = self._shown.this
         self._whole: _Part | None = None
         self._faint: _Part | None = None

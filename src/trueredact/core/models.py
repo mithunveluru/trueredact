@@ -165,6 +165,8 @@ class PageContent:
     annotation paints nothing at all. Its mere presence is the evidence."""
     painted: tuple[BBox, ...] = ()
     """The box of every paint operation, indexed by paint order."""
+    fields: frozenset[int] = frozenset()
+    """The paint orders of form fields, where some viewers paint all fields last."""
     hidden_layers: tuple[TextSpan, ...] = ()
     """Text on layers that are switched off, which the page as shown does not have."""
     hidden_notes: tuple[tuple[str, BBox], ...] = ()

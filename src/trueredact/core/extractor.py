@@ -65,6 +65,7 @@ from .models import (
     ShapeObject,
     TextSpan,
 )
+from .order import PaintOrder
 from .pixels import PagePixels
 from .workload import too_much
 
@@ -789,7 +790,7 @@ class _Layers:
         return next((b for *_, b in reversed(self._open) if b != "Normal"), "Normal")
 
 
-def _shapes(page: pymupdf.Page):
+def _shapes(page: pymupdf.Page, place: PaintOrder):
     """Yield every filled path and thick stroke, reduced to the area it paints.
 
     `extended=True` additionally reports clips and transparency groups. Without the
@@ -815,14 +816,14 @@ def _shapes(page: pymupdf.Page):
                 even_odd,
                 fill,
                 path.get("fill_opacity"),
-                path["seqno"],
+                place[path["seqno"]],
                 layers,
             )
         width = float(path.get("width") or 0.0)
         solid = (path.get("dashes") or "").startswith("[]")
         if stroke is not None and solid and width >= _MIN_STROKE:
             cap = int((path.get("lineCap") or (0,))[0])
-            order = path["seqno"] + (fill is not None)
+            order = place[path["seqno"]] + (fill is not None)
             yield from _painted(
                 _stroke_polygons(items, width, cap),
                 False,
@@ -888,7 +889,7 @@ def _block_letters(spans):
                     )
 
 
-def _images(page: pymupdf.Page, operations) -> list[ImageBox]:
+def _images(page: pymupdf.Page, operations, place: PaintOrder) -> list[ImageBox]:
     """Pictures and gradients, matched to their place in the list of operations.
 
     MuPDF's list of pictures has both, in paint order, with the area they really
@@ -902,13 +903,13 @@ def _images(page: pymupdf.Page, operations) -> list[ImageBox]:
     known = [_bbox(info["bbox"]) for info in page.get_image_info()]
     if len(orders) == len(known):
         return [
-            ImageBox(box, order, gradient=operations[order][0] == "fill-shade")
+            ImageBox(box, place[order], gradient=operations[order][0] == "fill-shade")
             for box, order in zip(known, orders, strict=True)
         ]
     pictures = [i for i in orders if operations[i][0] in _PAINTED_TYPES]
     whole = (0.0, 0.0, page.cropbox.width, page.cropbox.height)
-    return [ImageBox(_bbox(operations[i][1]), i) for i in pictures] + [
-        ImageBox(whole, i, gradient=True)
+    return [ImageBox(_bbox(operations[i][1]), place[i]) for i in pictures] + [
+        ImageBox(whole, place[i], gradient=True)
         for i in orders
         if operations[i][0] == "fill-shade"
     ]
@@ -956,7 +957,8 @@ def _same_char(char: Char) -> tuple:
 def page_images(page: pymupdf.Page) -> list[ImageBox]:
     if too_much(page):
         return []
-    return _images(page, page.get_bboxlog())
+    operations = page.get_bboxlog()
+    return _images(page, operations, PaintOrder(page, len(operations)))
 
 
 _NOT_SHOWN = pymupdf.PDF_ANNOT_IS_HIDDEN | pymupdf.PDF_ANNOT_IS_NO_VIEW
@@ -1122,21 +1124,29 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
             return PageContent(page_number=page_number, error=TOO_MUCH)
         with _mupdf_errors() as errors:
             pixels = PagePixels(page.parent, page_number, _diagnostics_lock)
-            trace = text_trace(page)
-            spans = tuple(_spans(trace))
             operations = page.get_bboxlog()
-            images = _images(page, operations)
-            painted = [box for _, box, *_ in operations]
+            place = PaintOrder(page, len(operations))
+            trace = text_trace(page)
+            for raw in trace:
+                raw["seqno"] = place[raw["seqno"]]
+            spans = tuple(
+                s for s in _spans(trace) if s.paint_order not in place.made_up
+            )
+            images = _images(page, operations, place)
+            painted: list[BBox] = [(0.0, 0.0, 0.0, 0.0)] * len(operations)
+            for number, (_, box, *_) in enumerate(operations):
+                painted[place[number]] = box
             for image in images:
                 if image.paint_order is not None:
                     painted[image.paint_order] = image.bbox
             content = PageContent(
                 page_number=page_number,
                 spans=spans,
-                shapes=tuple(_shapes(page)),
+                shapes=tuple(_shapes(page, place)),
                 images=tuple(images),
                 redactions=tuple(_redactions(page)),
                 painted=tuple(painted),
+                fields=place.fields,
                 hidden_layers=tuple(_hidden_layers(page, trace)),
                 hidden_notes=tuple(_hidden_notes(page)),
                 pixels=pixels,
@@ -1145,10 +1155,15 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
         if (
             any(map(_has_block_letters, spans))
             or may_hide(content)
+            or place.fields
             or (spans and _may_miss_something(content, trace))
         ):
             with _mupdf_errors() as more:
-                spans = tuple(read_letters(page, trace))
+                spans = tuple(
+                    s
+                    for s in read_letters(page, trace)
+                    if s.paint_order not in place.made_up
+                )
             errors += more
             shapes = (*content.shapes, *_block_letters(spans))
             content = replace(content, spans=spans, shapes=shapes, skimmed=False)

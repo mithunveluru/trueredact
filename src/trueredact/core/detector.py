@@ -503,6 +503,8 @@ class _Page:
         for letter in self.letters:
             self.spend()
             letter.state, letter.share, letter.covers = "", 0.0, []
+            if self.page.fields and self._under_field(letter):
+                continue
             over = self._over(letter)
             if not over:
                 continue
@@ -516,6 +518,25 @@ class _Page:
             if share >= TOUCHED:
                 letter.state = _HIDDEN if share >= COVERED else _PARTLY
                 letter.share, letter.covers = share, used
+
+    def _under_field(self, letter: _Letter) -> bool:
+        """A comment typed over a field: a viewer that paints all fields last puts the
+        field on top, and if the field is filled, its comment is gone."""
+        order, fields = letter.span.paint_order, self.page.fields
+        if order in fields or order < min(fields):
+            return False
+        later = {
+            i
+            for cell in self.grid.lists(letter.char.bbox)
+            for i in cell
+            if self.covers[i].order < order and self.covers[i].order in fields
+        }
+        self.spend(len(later))
+        share, used = self._share(letter, sorted(later, reverse=True))
+        if not later or share < COVERED:
+            return False
+        letter.state, letter.share, letter.covers = _ORDER, share, used
+        return True
 
     def check_cut_lines(self) -> None:
         """A box that ends inside the letters leaves a row of tops or feet to read."""
@@ -1843,6 +1864,11 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
         reason = (
             f"{what} are only partly covered ({low:.0%}-{high:.0%} of each) and may or "
             f"may not be readable"
+        )
+    elif first.kind == _ORDER and page.page.fields:
+        reason = (
+            f"{what} belong to a comment on a filled form field. Some viewers show the "
+            f"comment, others paint the field over it"
         )
     elif first.kind == _ORDER:
         reason = (

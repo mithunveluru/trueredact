@@ -16,6 +16,7 @@ from pathlib import Path
 import pymupdf
 
 from .models import Finding, ScanReport, Verdict
+from .order import display_list
 
 PREVIEW_DPI = 110
 """Enough to read body text in the preview without making the page images the
@@ -80,7 +81,8 @@ def _preview_png(page: pymupdf.Page) -> str | None:
     escape would discard a leak the detector had already established.
     """
     try:
-        pix = page.get_pixmap(dpi=PREVIEW_DPI)
+        zoom = PREVIEW_DPI / 72
+        pix = display_list(page).get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
     except Exception:  # noqa: BLE001 - a broken preview must not lose the finding
         return None
     return base64.b64encode(pix.tobytes("png")).decode("ascii")
