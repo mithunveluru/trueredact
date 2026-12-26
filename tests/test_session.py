@@ -237,8 +237,9 @@ def test_a_page_with_far_too_much_is_not_started(case):
     answer = session.fix([])
     assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
     assert "too much" in answer["reason"]
-    assert session.render(2, 300).startswith(b"\x89PNG")
-    assert Session(data, max_pages=9, max_bytes=10_000_000).render(2, 300)
+    assert answer["reason_code"] == "too_heavy"
+    assert session.render(2, 300) is None
+    assert Session(data, max_pages=9, max_bytes=10_000_000).render(2, 300) is None
     assert time.process_time() - started < 5
     found = detect_document(extract_document(pymupdf.open("pdf", data)))
     codes = [f.code for f in found if f.page_number == 2]
@@ -277,3 +278,20 @@ def test_counting_takes_time_with_the_size_of_the_file():
 
     small = min(cost(20_000) for _ in range(2))
     assert cost(80_000) < 6 * small + 0.2
+
+
+def test_a_fix_tells_how_far_it_is():
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    for _ in range(3):
+        doc.insert_pdf(pymupdf.open("pdf", fx.fake_redacted()))
+        doc.insert_pdf(pymupdf.open("pdf", fx.clean()))
+    calls = []
+    answer = open_session(doc.tobytes()).fix([], lambda *step: calls.append(step))
+    assert answer["ok"]
+    assert (answer["reason_code"], answer["elsewhere"]) == ("", [])
+    done = [d for d, _ in calls]
+    assert done == list(range(1, len(calls) + 1))
+    assert calls[-1][0] == calls[-1][1], "it ends at the end"
+    shares = [d / total for d, total in calls]
+    assert shares == sorted(shares), "it never goes back"
+    assert len(calls) >= 2 * 7

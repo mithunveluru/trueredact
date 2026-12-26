@@ -98,6 +98,11 @@ class FixedCopy:
     text under them are still marks."""
     reason: str = ""
     """Why there is no new file, if the spots in `manual` are not the reason."""
+    reason_code: str = ""
+    """The same for a program: unsearchable_font, unreadable_object, too_heavy or
+    check_failed."""
+    elsewhere: list[dict] = field(default_factory=list)
+    """Removed words that a reader can still see: {"text": str, "pages": [int]}."""
 
 
 class _CannotFix(Exception):
@@ -110,6 +115,24 @@ class _CannotFix(Exception):
 
 class _Unreadable(Exception):
     """Part of the file cannot be read, so nobody can say what is in it."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class Progress:
+    """Tells how far the work is. A second try adds to the total."""
+
+    def __init__(self, tell: Callable[[int, int], object] | None = None) -> None:
+        self._tell = tell
+        self.done = self.total = 0
+
+    def step(self) -> None:
+        self.done += 1
+        self.total = max(self.total, self.done)
+        if self._tell is not None:
+            self._tell(self.done, self.total)
 
 
 def _objects(doc: pymupdf.Document) -> Iterator[int]:
@@ -926,6 +949,7 @@ def _copies(
     secrets: list[Secret],
     texts: dict[int, str],
     reported: Callable[[int], set[int]],
+    progress: Progress,
 ) -> tuple[set[Secret], list[_Copy]]:
     """The secrets a reader can plainly see on some page, and the places where the
     others are without being seen: cropped away, beside the page, in the colour of the
@@ -938,6 +962,7 @@ def _copies(
     seen: set[Secret] = set()
     copies: list[_Copy] = []
     for number, text in sorted(texts.items()):
+        progress.step()
         asked = found_in([s for s in secrets if s not in seen], [text])
         if not asked:
             continue
@@ -1027,7 +1052,8 @@ def _stream(doc: pymupdf.Document, xref: int) -> bytes:
     if errors or data is None or not _FILTERS.issuperset(re.findall(r"/\w+", filters)):
         raise _Unreadable(
             "a part of the file cannot be read, so it could still hold the hidden "
-            f"words: object {xref} cannot be decoded"
+            f"words: object {xref} cannot be decoded",
+            "unreadable_object",
         )
     return data
 
@@ -1216,7 +1242,9 @@ def _unpainted(data: bytes, secrets: list[Secret]) -> set[int]:
         if not drawings and not pages:
             return set()
         if len(drawings) + len(pages) > _MAX_DRAWINGS:
-            raise _Unreadable("the file has too many drawings to look at each of them")
+            raise _Unreadable(
+                "the file has too many drawings to look at each of them", "too_heavy"
+            )
         known = set(found_in(secrets, [_painted_text(page) for page in doc]))
         wanted = [secret for secret in secrets if secret not in known]
         found = set()
@@ -1321,6 +1349,7 @@ class _Job:
     seen: set[Secret] = field(default_factory=set)
     copies: list[_Copy] = field(default_factory=list)
     nameless: dict[str, str] = field(default_factory=dict)
+    progress: Progress = field(default_factory=Progress)
 
     def look_around(self) -> None:
         """Which of the words can a reader still see, and where are the others?"""
@@ -1329,7 +1358,11 @@ class _Job:
         doc = pymupdf.open(stream=self.data, filetype="pdf")
         try:
             self.seen, self.copies = _copies(
-                doc, secrets, self.texts, lambda n: _glyphs_of(findings, n)
+                doc,
+                secrets,
+                self.texts,
+                lambda n: _glyphs_of(findings, n),
+                self.progress,
             )
         finally:
             doc.close()
@@ -1354,7 +1387,8 @@ class _Job:
         if any(map(is_nameless, said)):
             raise _Unreadable(
                 "a font in the file does not name its letters, so nobody can look for "
-                "the hidden words in the title and other places"
+                "the hidden words in the title and other places",
+                "unsearchable_font",
             )
 
     def on_pages(self, todo: dict[str, Finding]) -> dict[int, dict[str, Finding]]:
@@ -1412,6 +1446,7 @@ def _write(
                 failed |= _owners(findings)
             else:
                 job.nameless |= changed[number].nameless
+            job.progress.step()
         if failed:
             raise _CannotFix(failed)
         job.check_names(todo)
@@ -1446,8 +1481,10 @@ def _attempt(
 ) -> FixedCopy:
     """Remove everything in `todo`, or raise _CannotFix with what to leave out."""
     new, changed = _write(job, todo, manual)
+    job.progress.step()
     secrets = job.secrets(todo)
     drawings = _unpainted(new, list(secrets))
+    job.progress.step()
     if drawings:
         new = _emptied(new, drawings)
     # From here on the new file is only looked at, never changed
@@ -1463,6 +1500,7 @@ def _attempt(
     try:
         marks_left = False
         for number in range(before.page_count):
+            job.progress.step()
             here = _owners(pages.get(number, ()))
             change = changed.get(number)
             gone = change.gone if change else set()
@@ -1514,7 +1552,10 @@ def _attempt(
         if _is_signed(after):
             copy.notes.append("signature")
         left = _hide_elsewhere(after, list(secrets), _contents(after), change=False)
-        seen, copies = _copies(after, list(secrets), texts, reported.__getitem__)
+        job.progress.step()
+        seen, copies = _copies(
+            after, list(secrets), texts, reported.__getitem__, job.progress
+        )
         left += [*seen, *(copy.secret for copy in copies)]
         if drawings and _unpainted(new, list(secrets)):
             left = list(secrets)
@@ -1541,6 +1582,7 @@ def make_fixed_copy(
     others: list[Finding],
     texts: dict[int, str],
     damaged: set[int],
+    progress: Progress | None = None,
 ) -> FixedCopy:
     """Remove the wanted findings from a copy of the file. The original is only read.
     A finding that cannot be removed, or whose removal cannot be checked to the end,
@@ -1550,17 +1592,22 @@ def make_fixed_copy(
     of each page, counted from 0. Pages in `damaged` could not be read to the end, so
     writing them again would lose what comes after the damage.
     """
-    job = _Job(data, wanted, others, texts, damaged)
+    job = _Job(data, wanted, others, texts, damaged, progress=progress or Progress())
     manual = {
         name: f
         for name, f in wanted.items()
         if not f.covered or f.page_number in damaged
     }
-    reason = ""
+    reason = code = ""
     for round_ in range(_MAX_ROUNDS):
         todo = {name: f for name, f in wanted.items() if name not in manual}
         if not todo:
             break
+        changed = len({f.page_number for f in todo.values()})
+        # Each page is read before and after, and compared. Three more steps are for
+        # the words outside of the pages
+        rounds = (2 if round_ else 3) * len(texts)
+        job.progress.total = job.progress.done + changed + rounds + 3
         try:
             if not round_:
                 job.look_around()
@@ -1568,9 +1615,12 @@ def make_fixed_copy(
         except _CannotFix as problem:
             manual |= {name: wanted[name] for name in problem.ids or todo}
         except _Unreadable as problem:
-            reason = str(problem)
+            reason, code = str(problem), problem.code
             break
         except Exception as problem:  # noqa: BLE001 - nobody could check the new file
             reason = f"the new file could not be checked: {type(problem).__name__}"
+            code = "check_failed"
             break
-    return FixedCopy(manual=list(wanted), leak_left=bool(wanted), reason=reason)
+    return FixedCopy(
+        manual=list(wanted), leak_left=bool(wanted), reason=reason, reason_code=code
+    )

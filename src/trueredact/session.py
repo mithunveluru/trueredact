@@ -4,11 +4,13 @@ The browser build and the local window both drive this class, so neither ever
 decides a verdict. Everything returned is plain JSON data.
 """
 
+from collections.abc import Callable
+
 import pymupdf
 
 from .core.detector import detect_page
 from .core.extractor import extract_page, read_letters
-from .core.fixer import FixedCopy, make_fixed_copy, readable_text
+from .core.fixer import FixedCopy, Progress, make_fixed_copy, readable_text
 from .core.loader import LoadError, load_bytes
 from .core.models import TOO_MUCH, Finding, Verdict
 from .core.workload import too_much
@@ -98,13 +100,17 @@ class Session:
             "not_checked": self._not_checked(complete),
         }
 
-    def fix(self, include: list[str]) -> dict:
+    def fix(
+        self, include: list[str], progress: Callable[[int, int], object] | None = None
+    ) -> dict:
         """A new file without the leaks and without the chosen uncertain spots.
 
         `data` is None unless every check passed. `ok` is False while any leak is
         left, also when `data` is offered: `manual` then names the spots that need a
-        fix in the program that made the file.
+        fix in the program that made the file. `progress(done, total)` is called as
+        the work goes on. The total grows if something has to be tried again.
         """
+        work = Progress(progress)
         for page in range(1, self._doc.page_count + 1):
             if page not in self._pages:
                 self.scan_page(page)
@@ -125,13 +131,17 @@ class Session:
         if any(self._too_much.values()):
             # Every page of a new file is compared with the original
             copy = FixedCopy(
-                manual=list(wanted), leak_left=bool(wanted), reason=TOO_MUCH
+                manual=list(wanted),
+                leak_left=bool(wanted),
+                reason=TOO_MUCH,
+                reason_code="too_heavy",
             )
         else:
             if wanted:
-                self._read_other_pages()
+                work.total = 5 * self._doc.page_count
+                self._read_other_pages(work)
             texts = {page - 1: text for page, text in self._readable.items()}
-            copy = make_fixed_copy(self._data, wanted, others, texts, damaged)
+            copy = make_fixed_copy(self._data, wanted, others, texts, damaged, work)
         # A page that could not even be opened has a finding but nothing to remove
         copy.manual += [name for name in entries if name in chosen - wanted.keys()]
         return {
@@ -146,14 +156,17 @@ class Session:
             "manual": copy.manual,
             "notes": copy.notes,
             "reason": copy.reason,
+            "reason_code": copy.reason_code,
+            "elsewhere": copy.elsewhere,
         }
 
-    def _read_other_pages(self) -> None:
+    def _read_other_pages(self, work: Progress) -> None:
         """What a reader sees on the pages where nothing could be hidden. Left out of
         the scan, because only a fixed copy needs it."""
         for page in range(1, self._doc.page_count + 1):
             if page in self._readable:
                 continue
+            work.step()
             try:
                 loaded = self._doc.load_page(page - 1)
                 spans = read_letters(loaded, loaded.get_texttrace())
@@ -161,7 +174,8 @@ class Session:
             except Exception:  # noqa: BLE001 - its finding already says it is unreadable
                 self._readable[page] = ""
 
-    def render(self, page: int, width: int) -> bytes:
+    def render(self, page: int, width: int) -> bytes | None:
+        """The page as a PNG picture, or None if it is too heavy to be drawn."""
         self._check_number(page)
         loaded = self._doc.load_page(page - 1)
         rect = loaded.rect
@@ -172,10 +186,7 @@ class Session:
         if page not in self._too_much:
             self._too_much[page] = too_much(loaded)
         if self._too_much[page]:
-            size = (max(int(side * scale), 1) for side in (rect.width, rect.height))
-            plain = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, *size), False)
-            plain.clear_with(235)
-            return plain.tobytes("png")
+            return None
         return loaded.get_pixmap(
             matrix=pymupdf.Matrix(scale, scale), alpha=False
         ).tobytes("png")

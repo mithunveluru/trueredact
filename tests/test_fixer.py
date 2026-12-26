@@ -1533,6 +1533,7 @@ def test_a_stream_nobody_can_read_means_no_clean_answer(filters):
     assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
     assert not answer["checks"]["text_gone"]
     assert "cannot be read" in answer["reason"]
+    assert answer["reason_code"] == "unreadable_object"
 
 
 # ------------------------------------------------ copies of the words nobody can see
@@ -1851,6 +1852,7 @@ def test_words_nobody_can_name_are_no_clean_answer():
     assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, leaks)
     assert not answer["checks"]["text_gone"]
     assert "font" in answer["reason"]
+    assert answer["reason_code"] == "unsearchable_font"
 
 
 @pytest.mark.parametrize(
