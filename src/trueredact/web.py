@@ -75,6 +75,10 @@ def find_app() -> Path | None:
 # ------------------------------------------------------------------ the engine
 
 
+_PROGRESS = "progress"
+"""Sent instead of a problem while the answer is still being worked on."""
+
+
 class Stopped(Exception):
     """The file was closed, by a cancel or by a newer file."""
 
@@ -105,7 +109,11 @@ def _run_engine(link) -> None:
             elif name == "render":
                 answer = open_files[args[0]].render(args[1], args[2])
             elif name == "fix":
-                report = open_files["original"].fix(args[0])
+
+                def tell(done: int, total: int) -> None:
+                    link.send((_PROGRESS, (done, total)))
+
+                report = open_files["original"].fix(args[0], tell)
                 data = report.pop("data")
                 open_files.pop("fixed", None)
                 if data is not None:
@@ -155,16 +163,24 @@ class _Engine:
         with _without_current_folder():
             self.process.start()
         theirs.close()  # so that its end is noticed
+        self.progress = (0, 0)
 
     def ask(self, given_up: Callable[[], bool], name: str, *args):
         """Raises EOFError or OSError when the process is gone, Stopped when nobody
         waits for the answer any more."""
         with self._turn:
             self._link.send((name, args))
-            while not self._link.poll(0.1):
+            while True:
+                while not self._link.poll(0.1):
+                    if given_up():
+                        raise Stopped
+                problem, answer = self._link.recv()
+                if problem != _PROGRESS:
+                    break
+                self.progress = answer
                 if given_up():
                     raise Stopped
-            problem, answer = self._link.recv()
+            self.progress = (0, 0)
         if problem:
             raise EngineError(problem)
         return answer
@@ -207,6 +223,14 @@ class Desk:
         if engine is None:
             raise Stopped
         return self._ask(engine, given_up, name, *args)
+
+    def progress(self) -> dict:
+        """How far a fixed copy is. Does not wait for the engine."""
+        engine = self.engine
+        if engine is None:
+            raise Stopped
+        done, total = engine.progress
+        return {"done": done, "total": total}
 
     def cancel(self, number: int) -> None:
         with self._guard:
@@ -283,7 +307,7 @@ class _Handler(BaseHTTPRequestHandler):
         """Silence per-request logging; the document name is not ours to print."""
 
     def do_GET(self) -> None:
-        self._answer({"/api/result", "/api/render", "/api/fixed"})
+        self._answer({"/api/result", "/api/render", "/api/progress", "/api/fixed"})
 
     def do_POST(self) -> None:
         self._answer({"/api/open", "/api/scan", "/api/fix", "/api/cancel", "/quit"})
@@ -362,10 +386,15 @@ class _Handler(BaseHTTPRequestHandler):
             page, width = _whole(query, "page"), _whole(query, "width")
             args = query.get("copy", "original"), page, width
             picture = desk.ask("render", *args, given_up=self._given_up)
-            self._send(picture, "image/png")
+            if picture is None:  # too much on the page to draw it
+                self._send(b"", "image/png", 204)
+            else:
+                self._send(picture, "image/png")
         elif path == "/api/fix":
             include = _names(self._body(_MAX_LIST_BYTES))
             self._json(desk.ask("fix", include, given_up=self._given_up))
+        elif path == "/api/progress":
+            self._json(desk.progress())
         elif path == "/api/fixed":
             self._send(desk.ask("fixed"), "application/pdf")
         elif path == "/api/cancel":

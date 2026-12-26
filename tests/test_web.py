@@ -123,6 +123,7 @@ CALLS = [
     ("GET", "/api/result"),
     ("GET", "/api/render?page=1&width=100&copy=original"),
     ("POST", "/api/fix"),
+    ("GET", "/api/progress"),
     ("GET", "/api/fixed"),
     ("POST", "/api/cancel"),
     ("POST", "/quit"),
@@ -371,6 +372,50 @@ def test_the_fixed_copy_comes_back(page):
     for status, headers, picture in pictures:
         assert status == 200 and headers["Content-Type"] == "image/png"
         assert picture.startswith(b"\x89PNG")
+
+
+def test_a_page_that_is_too_heavy_has_no_picture(page):
+    check(page, covers.dense(3))
+    assert page.get("/api/render?page=1&width=300")[0] == 200
+    check(page, too_heavy())
+    status, _, body = page.get("/api/render?page=1&width=300")
+    assert (status, body) == (204, b"")
+    assert page.post("/api/fix", b"[]")[2]["reason_code"] == "too_heavy"
+
+
+def too_heavy() -> bytes:
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    page = doc[0]
+    page.clean_contents()
+    xref = page.get_contents()[0]
+    doc.update_stream(xref, doc.xref_stream(xref) + b"\n9 9 9 9 re f" * 400_000)
+    return doc.tobytes(deflate=True)
+
+
+def test_the_window_can_ask_how_far_a_fixed_copy_is(page):
+    """While the engine works on it, so it cannot be a call that waits for its turn."""
+    assert page.get("/api/progress")[0] == 409, "no file is open"
+    check(page, many_pages(30))
+    assert page.get("/api/progress")[2] == {"done": 0, "total": 0}
+    thread, answers = in_background(lambda: page.post("/api/fix", b"[]"))
+    seen = []
+    while thread.is_alive():
+        seen.append(page.get("/api/progress")[2])
+        time.sleep(0.02)
+    thread.join()
+    assert answers[0][2]["ok"] is True
+    steps = [(p["done"], p["total"]) for p in seen if p["total"]]
+    assert len(set(steps)) > 3
+    assert steps == sorted(steps)
+    assert all(done <= total for done, total in steps)
+    assert page.get("/api/progress")[2] == {"done": 0, "total": 0}
+
+
+def many_pages(count: int) -> bytes:
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    for _ in range(count - 1):
+        doc.fullcopy_page(0)
+    return doc.tobytes()
 
 
 def test_a_copy_that_failed_its_checks_is_not_offered(page):
