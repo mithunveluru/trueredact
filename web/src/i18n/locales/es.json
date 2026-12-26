@@ -240,7 +240,7 @@
   "limits.wrong_title": "Dónde puede equivocarse",
   "limits.see_through": "Las palabras bajo un recuadro oscuro y transparente cuentan como ocultas, aunque todavía se puedan leer.",
   "limits.labels": "Palabras inofensivas bajo un recuadro, como una etiqueta antigua, pueden aparecer como una fuga.",
-  "limits.photo": "Una foto sobre texto se marca como no decidida, porque una página escaneada se ve igual en el archivo.",
+  "limits.photo": "Una imagen con muchos detalles sobre texto, como una foto, a menudo se marca como no decidida, porque una página escaneada se ve igual en el archivo. Una imagen lisa o uniforme no impide la revisión.",
   "limits.half": "Las letras tapadas solo a medias suelen marcarse como no decididas.",
   "limits.programs": "Hicimos pruebas con archivos creados con LibreOffice, Chrome, pdfTeX y otros programas. No teníamos archivos censurados a mano en Adobe Acrobat, Microsoft Word o Vista Previa de Apple.",
   "limits.fix_title": "Lo que la copia corregida no toca",

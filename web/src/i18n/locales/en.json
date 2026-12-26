@@ -230,7 +230,7 @@
   "limits.wrong_title": "Where it can be wrong",
   "limits.see_through": "Words under a dark, see-through box count as hidden, even if you can still read them.",
   "limits.labels": "Harmless words under a box, such as an old label, can be reported as a leak.",
-  "limits.photo": "A photo over text is marked as undecided, because a scanned page looks the same in the file.",
+  "limits.photo": "A picture with many details over text, such as a photo, is often marked as undecided, because a scanned page looks the same in the file. A plain or smooth one does not stop the check.",
   "limits.half": "Letters that are only half covered are usually marked as undecided.",
   "limits.programs": "We tested with files made by LibreOffice, Chrome, pdfTeX and other programs. We had no files redacted by hand in Adobe Acrobat, Microsoft Word or Apple Preview.",
   "limits.fix_title": "What the fixed copy leaves alone",

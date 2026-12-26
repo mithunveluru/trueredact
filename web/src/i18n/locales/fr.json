@@ -240,7 +240,7 @@
   "limits.wrong_title": "Où elle peut se tromper",
   "limits.see_through": "Les mots sous un cadre sombre et transparent comptent comme cachés, même si on peut encore les lire.",
   "limits.labels": "Des mots sans importance sous un cadre, comme une ancienne étiquette, peuvent être signalés comme une fuite.",
-  "limits.photo": "Une photo sur du texte est marquée comme incertaine, car une page scannée se présente de la même façon dans le fichier.",
+  "limits.photo": "Une image riche en détails sur du texte, comme une photo, est souvent marquée comme incertaine, car une page scannée se présente de la même façon dans le fichier. Une image unie ou lisse n’empêche pas la vérification.",
   "limits.half": "Les lettres à moitié couvertes sont en général marquées comme incertaines.",
   "limits.programs": "Nous avons testé avec des fichiers créés par LibreOffice, Chrome, pdfTeX et d’autres programmes. Nous n’avions pas de fichiers caviardés à la main dans Adobe Acrobat, Microsoft Word ou Aperçu d’Apple.",
   "limits.fix_title": "Ce que la copie corrigée ne change pas",

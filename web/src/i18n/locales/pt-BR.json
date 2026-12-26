@@ -240,7 +240,7 @@
   "limits.wrong_title": "Onde ele pode errar",
   "limits.see_through": "Palavras sob uma caixa escura e transparente contam como ocultas, mesmo que ainda dê para ler.",
   "limits.labels": "Palavras inofensivas sob uma caixa, como um rótulo antigo, podem aparecer como vazamento.",
-  "limits.photo": "Uma foto sobre o texto fica marcada como em dúvida, porque uma página digitalizada é igual no arquivo.",
+  "limits.photo": "Uma imagem com muitos detalhes sobre o texto, como uma foto, muitas vezes fica marcada como em dúvida, porque uma página digitalizada é igual no arquivo. Uma imagem lisa ou uniforme não impede a verificação.",
   "limits.half": "Letras cobertas só pela metade costumam ficar marcadas como em dúvida.",
   "limits.programs": "Testamos com arquivos feitos no LibreOffice, Chrome, pdfTeX e outros programas. Não tínhamos arquivos tarjados à mão no Adobe Acrobat, no Microsoft Word ou na Pré-Visualização da Apple.",
   "limits.fix_title": "O que a cópia corrigida não muda",

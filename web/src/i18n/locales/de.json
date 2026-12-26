@@ -230,7 +230,7 @@
   "limits.wrong_title": "Wo sie sich irren kann",
   "limits.see_through": "Wörter unter einem dunklen, durchscheinenden Balken gelten als verdeckt, auch wenn man sie noch lesen kann.",
   "limits.labels": "Harmlose Wörter unter einem Balken, etwa eine alte Beschriftung, können als Leck gemeldet werden.",
-  "limits.photo": "Ein Foto über Text gilt als unklar, weil eine gescannte Seite in der Datei genauso aussieht.",
+  "limits.photo": "Ein Bild mit vielen Einzelheiten über Text, etwa ein Foto, gilt oft als unklar, weil eine gescannte Seite in der Datei genauso aussieht. Ein einfarbiges oder glattes Bild hält die Prüfung nicht auf.",
   "limits.half": "Nur halb verdeckte Buchstaben gelten meist als unklar.",
   "limits.programs": "Wir haben mit Dateien aus LibreOffice, Chrome, pdfTeX und anderen Programmen getestet. Wir hatten keine Dateien, die von Hand in Adobe Acrobat, Microsoft Word oder Apple Vorschau geschwärzt wurden.",
   "limits.fix_title": "Was die korrigierte Kopie nicht ändert",
