@@ -56,6 +56,7 @@ from .extractor import (
     _mupdf_errors,
     _rough_letters,
     _span,
+    drawings,
     extract_page,
     mark_areas,
     page_images,
@@ -351,6 +352,18 @@ class _Spot:
     seen: int = 0
 
 
+_SAME = 0.1
+_PAINTS_PATH = (
+    _mupdf.FZ_CULL_PATH_FILL,
+    _mupdf.FZ_CULL_PATH_STROKE,
+    _mupdf.FZ_CULL_PATH_FILL_STROKE,
+)
+
+
+_Part = tuple[BBox, bool]
+"""The box of one part of a path, and is it drawn as a line?"""
+
+
 class _Remover(_mupdf.PdfSanitizeFilterOptions2):
     """Answers MuPDF for every glyph: does this one stay?
 
@@ -360,9 +373,21 @@ class _Remover(_mupdf.PdfSanitizeFilterOptions2):
 
     _CELL = 2.0
 
-    def __init__(self, glyphs: list[Glyph], numbers: set[int], to_page) -> None:
+    def __init__(
+        self, glyphs: list[Glyph], numbers: set[int], to_page, drawn: list[_Part]
+    ) -> None:
+        """`drawn` are parts of paths that have to go as well."""
         super().__init__()
         self.use_virtual_text_filter()
+        if drawn:
+            self.use_virtual_culler()
+        self.drawn: dict[tuple[int, int], set[_Part]] = {}
+        for box, stroked in drawn:
+            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            for dx in (-_SAME, _SAME):
+                for dy in (-_SAME, _SAME):
+                    cell = self._cell(x + dx, y + dy)
+                    self.drawn.setdefault(cell, set()).add((box, stroked))
         self.to_page = tuple(to_page)
         """Set anew for every form field and comment, which have their own space."""
         self.taken: list[int] = []
@@ -413,6 +438,22 @@ class _Remover(_mupdf.PdfSanitizeFilterOptions2):
                     self.taken.append(spot.numbers[place])
                     return 1
                 return 0
+        return 0
+
+    def culler(self, ctx, bbox, kind) -> int:
+        """Asked for every part of a path. The box of a line is larger than the line on
+        all sides, by a number that depends on its width and corners."""
+        if kind not in _PAINTS_PATH:
+            return 0
+        rect = pymupdf.Rect(bbox.x0, bbox.y0, bbox.x1, bbox.y1)
+        a, b, c, d = rect * pymupdf.Matrix(self.to_page)
+        for one, stroked in self.drawn.get(self._cell((a + c) / 2, (b + d) / 2), ()):
+            if stroked != (kind != _mupdf.FZ_CULL_PATH_FILL):
+                continue
+            sides = (one[0] - a, one[1] - b, c - one[2], d - one[3])
+            more = max(sides[0], 0.0) if stroked else 0.0
+            if all(abs(side - more) <= _SAME for side in sides):
+                return 1
         return 0
 
     def unsure(self) -> set[int]:
@@ -571,7 +612,8 @@ def _clean_page(
     _prepare(doc, page)
     page = doc.reload_page(page)
     described = _descriptions(doc, page)
-    remover = _Remover(glyphs, numbers, _to_page(page))
+    drawn, _ = _drawn_below(page, content, findings)
+    remover = _Remover(glyphs, numbers, _to_page(page), drawn)
     _mupdf.pdf_filter_page_contents(
         pymupdf._as_pdf_document(doc),
         pymupdf._as_pdf_page(page),
@@ -622,6 +664,16 @@ class _Bands:
     def at(self, y: float) -> list:
         return self._bands.get(self._band(y), [])
 
+    def touching(self, box: BBox) -> list:
+        """Everything in the same bands. Something can be in more than one."""
+        first, last = self._band(box[1]), self._band(box[3])
+        if last - first >= len(self._bands):
+            bands = [b for b in self._bands if first <= b <= last]
+        else:
+            bands = [*range(first, last + 1)]
+        found = [item for band in bands for item in self._bands.get(band, ())]
+        return [*dict.fromkeys(found)]
+
 
 def _under_covers(content: PageContent, findings: Iterable[Finding]) -> set[int]:
     """Numbers of all glyphs painted before a solid cover of these findings and wholly
@@ -644,6 +696,141 @@ def _under_covers(content: PageContent, findings: Iterable[Finding]) -> set[int]
         if span.paint_order < shape.paint_order and _is_inside(char.bbox, shape)
         for n in char.glyphs
     }
+
+
+_FEW_LINES = 6
+"""A frame or a line below the words has fewer. Letters have more."""
+
+
+def _drawn_below(
+    page: pymupdf.Page, content: PageContent, findings: dict[str, Finding]
+) -> tuple[list[_Part], set[str]]:
+    """Paths under the covers of these findings, at the place of the words. They can be
+    the same words once more, drawn as shapes. First the boxes of those that lie wholly
+    under a cover, then the findings that have something like letters there."""
+    boxes = {box for f in findings.values() for box in f.covers}
+    if not boxes:
+        return [], set()
+    solid: dict[BBox, int] = {}
+    for shape in content.shapes:
+        if (
+            shape.bbox in boxes
+            and (shape.alpha is None or shape.alpha >= _SOLID)
+            and shape.blend == "Normal"
+        ):
+            solid[shape.bbox] = max(shape.paint_order, solid.get(shape.bbox, 0))
+    for image in content.images:
+        if image.bbox in boxes and image.paint_order is not None:
+            solid[image.bbox] = max(image.paint_order, solid.get(image.bbox, 0))
+    places = [
+        (name, place, finding)
+        for name, finding in findings.items()
+        if finding.covers
+        for place in _letter_places(finding, margin=True)
+    ]
+    near = _Bands((place, i) for i, (_, place, _) in enumerate(places))
+    whole: list[_Part] = []
+    stay: list[_Part] = []
+    like_letters: set[str] = set()
+    for order, path in drawings(page):
+        box = tuple(path["rect"])
+        for name, place, finding in (places[i] for i in near.touching(box)):
+            if not _touch(box, place):
+                continue
+            if finding.code == "redact_mark":
+                over = [*finding.covers]
+            elif solid.keys().isdisjoint(finding.covers):
+                # Nobody knows what covers it, so the page has to tell
+                flat = content.pixels is not None and content.pixels.is_flat(place)
+                over = [place] if flat else []
+            else:
+                over = [
+                    cover
+                    for cover in finding.covers
+                    if solid.get(cover, -1) > order and _touch(cover, place)
+                ]
+            lines, parts = _lines_and_parts(path["items"])
+            stroked = "s" in path["type"]
+            hidden = any(_holds(cover, box) for cover in over)
+            (whole if hidden else stay).extend((part, stroked) for part in parts)
+            if over and sum(_holds(place, line) for line in lines) >= _FEW_LINES:
+                like_letters.add(name)
+    # A cover can be as large as something below it, and only the box tells them apart
+    return _without(whole, stay), like_letters
+
+
+def _without(parts: list[_Part], others: list[_Part]) -> list[_Part]:
+    """Those that cannot be taken for one of the others. A line is told by its middle."""
+    near: dict[tuple[int, int], set[_Part]] = defaultdict(set)
+
+    def middle(box: BBox) -> tuple[float, float]:
+        return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+
+    def alike(one: _Part, other: _Part) -> bool:
+        a, b = (
+            (one[0], other[0])
+            if one[1] != other[1] or not one[1]
+            else (
+                middle(one[0]),
+                middle(other[0]),
+            )
+        )
+        return all(abs(x - y) < 0.5 for x, y in zip(a, b, strict=True))
+
+    for other in others:
+        x, y = middle(other[0])
+        near[int(x), int(y)].add(other)
+    kept = []
+    for part in set(parts):
+        x, y = middle(part[0])
+        around = (
+            other
+            for i in (-1, 0, 1)
+            for j in (-1, 0, 1)
+            for other in near.get((int(x) + i, int(y) + j), ())
+        )
+        if not any(alike(part, other) for other in around):
+            kept.append(part)
+    return kept
+
+
+def _lines_and_parts(items: list[tuple]) -> tuple[list[BBox], list[BBox]]:
+    """The boxes of the lines and curves, and of the closed parts they make."""
+    lines: list[BBox] = []
+    parts: list[BBox] = []
+    end = None
+    for kind, *points in items:
+        if kind == "re":
+            parts.append(tuple(points[0]))
+            end = None
+            continue
+        points = [tuple(p) for p in (points[0] if kind == "qu" else points)]
+        xs, ys = zip(*points, strict=True)
+        box = (min(xs), min(ys), max(xs), max(ys))
+        if kind == "qu":
+            parts.append(box)
+            end = None
+            continue
+        lines.append(box)
+        if end == points[0]:
+            parts[-1] = union((parts[-1], box))
+        else:
+            parts.append(box)
+        end = points[-1]
+    return lines, parts
+
+
+def _touch(a: BBox, b: BBox) -> bool:
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def _holds(outer: BBox, inner: BBox) -> bool:
+    return (
+        inner[0] >= outer[0] - 0.5
+        and inner[1] >= outer[1] - 0.5
+        and inner[2] <= outer[2] + 0.5
+        and inner[3] <= outer[3] + 0.5
+    )
 
 
 def _is_inside(box: BBox, shape: ShapeObject) -> bool:
@@ -840,6 +1027,7 @@ def _clean_annotations(
     The value behind them has to go as well, or a viewer would draw it again. Returns
     the fields and comments that lost letters."""
     changed: set[int] = set()
+    remover.drawn = {}  # Their boxes stay. MuPDF paints fields above comments
     to_page = _to_page(page)
     items = [*page.annots(), *(w._annot for w in page.widgets())]
     for annot in items:
@@ -2262,6 +2450,9 @@ def _attempt(
                     failed |= here
                 if _left_below(after[number], fixed) - reported[number]:
                     failed |= here
+                failed |= _owners(
+                    _drawn_below(after[number], content, pages[number])[1]
+                )
                 if _left_beside(content, fixed, found_now):
                     failed |= here
                 if change.blank:

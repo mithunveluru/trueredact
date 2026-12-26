@@ -852,6 +852,15 @@ def _shapes(page: pymupdf.Page, operations, place: PaintOrder):
             )
 
 
+def drawings(page: pymupdf.Page) -> Iterator[tuple[int, dict]]:
+    """Every path on the page with its place in the paint order, thin lines as well."""
+    operations = page.get_bboxlog()
+    place = PaintOrder(page, len(operations))
+    counted = [i for i, one in enumerate(operations) if not _is_empty_path(one)]
+    for path in page.get_cdrawings():
+        yield place[counted[path["seqno"]]], path
+
+
 def _painted(
     polygons, even_odd: bool, color: Color, alpha, order: int, layers: _Layers
 ):
