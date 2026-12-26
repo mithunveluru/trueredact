@@ -51,9 +51,11 @@ _GAP = rb"[\0\s]"
 _AFTER = rb"(?=[\0\s/\[(<\])>%]|$)"
 _WORKING = rb"re|[mlcvyhfFBbSs]\*?|T[jJ]|'|\"|sh|Do|BI"
 _STEPS = re.compile(rb"(?<![^\0\s\])>])(?:" + _WORKING + rb")" + _AFTER)
-_LETTERS = re.compile(rb"\((?:\\.|[^\\()])*\)|<[^<>]*>", re.DOTALL)
+_LETTERS = re.compile(rb"\((?:\\.|[^\\()])*+\)|<[^<>]*>|\\.", re.DOTALL)
+"""What is escaped is passed over. In a text without an end the search would begin anew
+at each escaped bracket."""
 _TOKENS = re.compile(
-    rb"\((?:\\.|[^\\()])*\)|%[^\r\n]*|/([^\0\s/()<>\[\]{}%]*)"
+    rb"\((?:\\.|[^\\()])*+\)|\\.|%[^\r\n]*|/([^\0\s/()<>\[\]{}%]*)"
     rb"|(?<![^\0\s\])>])(q|Q|gs|sc|scn|SC|SCN|g|G|rg|RG|k|K|cs|CS|Tf|"
     + _WORKING
     + rb")"

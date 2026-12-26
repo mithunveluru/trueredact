@@ -58,15 +58,18 @@ _NUMBERS_ONLY = re.compile(
 _PAINTS = re.compile(rb"/Subtype\s*/Form\b|/PatternType|/FunctionType 4")
 
 _PAINTED = re.compile(
-    rb"\[(?:[^\[\]()]|\((?:[^\\()]|\\.)*+\))*+\]\s*TJ|\((?:[^\\()]|\\.)*+\)\s*(?:Tj|'|\")"
-    rb"|<[0-9A-Fa-f\s]*+>\s*(?:Tj|'|\")",
+    rb"\[(?:[^\[\]()\\]|\((?:[^\\()]|\\.)*+\))*+\]\s*TJ|\((?:[^\\()]|\\.)*+\)\s*(?:Tj|'|\")"
+    rb"|<[0-9A-Fa-f\s]*+>\s*(?:Tj|'|\")|(?P<escaped>\\.)",
     re.DOTALL,
 )
 _SAID = re.compile(
     rb"(?P<comment>%[^\r\n]*)|/(?P<name>[^\s\0/()<>\[\]{}%]+)"
-    rb"|\((?P<text>(?:[^\\()]|\\.)*+)\)|(?<!<)<(?P<hex>[0-9A-Fa-f\s]*+)>",
+    rb"|\((?P<text>(?:[^\\()]|\\.)*+)(?:\)|\Z)|(?<!<)<(?P<hex>[0-9A-Fa-f\s]*+)>"
+    rb"|\\.",
     re.DOTALL,
 )
+"""Both pass over what is escaped. In a text without an end the search would begin anew
+at each escaped bracket."""
 _PICTURE = re.compile(rb"\sID\s")
 _PICTURE_END = re.compile(rb"\sEI(?=\s|$)")
 
@@ -236,7 +239,9 @@ def _drawing(place: str, data: bytes) -> Iterator[tuple[str, list[str], str]]:
             break
         parts.append(data[done : picture.start()])
         done = end.end()
-    rest = _PAINTED.sub(b" ", b"\n".join([*parts, data[done:]]))
+    rest = _PAINTED.sub(
+        lambda match: match["escaped"] or b" ", b"\n".join([*parts, data[done:]])
+    )
     said: list[str] = []
     names: set[bytes] = set()
     for match in _SAID.finditer(rest):
@@ -244,7 +249,7 @@ def _drawing(place: str, data: bytes) -> Iterator[tuple[str, list[str], str]]:
             names.add(_unhashed(match["name"]))
         elif match["comment"]:
             said += _ways(match["comment"][1:])
-        else:
+        elif match["text"] is not None or match["hex"] is not None:
             said += _ways(_bytes(match))
     yield place, said, "value"
     yield place, [way for name in names for way in _ways(name)], "name"

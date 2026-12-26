@@ -23,7 +23,8 @@ from .workload import too_much
 
 _NAME = re.compile(rb"/([^\0\s/()<>\[\]{}%]+)")
 _HASH = re.compile(rb"#([0-9A-Fa-f]{2})")
-_INLINE = re.compile(rb"\bBI\b[^\0]{0,2000}?\sID[\0\s]")
+_INLINE = re.compile(rb"\bBI\b(?:[^\0B]|B(?:(?<!\bB)|(?!I\b))){0,2000}?\sID[\0\s]")
+"""Up to the next BI at most, or a row of them would be read again from each one."""
 _INLINE_END = re.compile(rb"[\0\s>]EI(?=[\0\s]|$)")
 
 _STUB = (

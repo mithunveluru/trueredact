@@ -204,12 +204,14 @@ def name_value(raw: bytes) -> str:
 _LITERAL = rb"\((?:[^()\\]|\\.|\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*+\))*+\))*+\)"
 _CODED = rb"<[0-9A-Fa-f\s\0]*+>"
 _REMARK = re.compile(
-    rb"\[(?:[^\[\]()<>%]|" + _LITERAL + rb"|" + _CODED + rb")*+\][\s\0]*TJ"
+    rb"\[(?:[^\[\]()<>%\\]|" + _LITERAL + rb"|" + _CODED + rb")*+\][\s\0]*TJ"
     rb"|(?P<text>" + _LITERAL + rb"|" + _CODED + rb")(?![\s\0]*(?:Tj|'|\"))"
     rb"|" + _LITERAL + rb"|" + _CODED + rb"|(?P<comment>%[^\r\n]*)"
-    rb"|(?P<name>/[^\0\s()<>\[\]{}/%]+)|(?P<data>\bID(?=[\0\s]))",
+    rb"|(?P<name>/[^\0\s()<>\[\]{}/%]+)|(?P<data>\bID(?=[\0\s]))|\\.",
     re.DOTALL,
 )
+"""The last one passes over an escaped sign. In a text without an end the search would
+begin anew at each escaped bracket."""
 
 
 def remarks(data: bytes) -> Iterator[tuple[str, bytes]]:
