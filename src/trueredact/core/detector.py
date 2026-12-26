@@ -70,6 +70,10 @@ better. A light fill this thin is a highlighter."""
 _DARK = 0.4
 _WHITE = (1.0, 1.0, 1.0)
 _HIDDEN_CONTRAST = 0.15
+_PALE, _TRACE = 110, 10
+"""Out of 255: the contrast on white up to which print counts as pale, and the contrast
+from which it can still be seen."""
+
 _SAME_GREY = 24
 """Out of 255: two greys nobody tells apart in a small spot."""
 
@@ -107,6 +111,7 @@ _DOT = 0.1
 _MIN_REPEAT = 3
 """Letters a hidden text needs before finding it elsewhere means anything."""
 
+_OUTSIDE = "outside"
 _HIDDEN, _PARTLY, _ORDER, _PICTURE, _FLAT_PICTURE, _BLEND, _LAYER, _ABSENT, _VEILED = (
     "hidden",
     "partly",
@@ -125,6 +130,7 @@ _CODES = {
     _BLEND: "blend_unknown",
     _LAYER: "hidden_layer",
     _ABSENT: "not_shown",
+    _OUTSIDE: "not_shown",
     _VEILED: "partly_covered",
 }
 
@@ -214,6 +220,8 @@ class _Letter:
     """Printed on an earlier box of the kind that hides it now."""
     unseen: bool = False
     """No rule found out what hides it, but it changes nothing on the drawn page."""
+    pale: bool = False
+    """Pale print under a marker that leaves a trace on the page, so never a sure leak."""
     twins: list["_Letter"] = field(default_factory=list)
 
     @property
@@ -697,6 +705,8 @@ class _Page:
             grid.add(index, shape.bbox)
         marks_start = len(self.covers)
         added: dict[int, int] = {}
+        plain: set[tuple[int, int]] = set()
+        pale: list[tuple[tuple[int, int], _Letter]] = []
         for letter in self.letters:
             if letter.state or letter.span.render_mode == 3:
                 continue
@@ -705,6 +715,7 @@ class _Page:
             self.spend(len(near) + 1)
             for index in sorted(near, reverse=True):
                 shape = shapes[index]
+                place = id(letter.span), index
                 if (
                     shape.paint_order <= letter.span.paint_order
                     or coverage(box, shape.bbox) < COVERED
@@ -718,6 +729,11 @@ class _Page:
                 if look is None and known:
                     continue
                 if look is not None and not look[0]:
+                    plain.add(place)
+                    break
+                if look is not None and (kept := self._kept(letter, look)):
+                    pale.append((place, letter))
+                    letter.share = 1.0 - kept
                     break
                 if index not in added:
                     added[index] = marks_start + len(added)
@@ -725,6 +741,22 @@ class _Page:
                 letter.state = _BLEND if look is None else _HIDDEN
                 letter.share, letter.covers = 1.0, [added[index]]
                 break
+        for place, letter in pale:
+            # A narrow letter looks flat where the wide ones beside it are plain to see
+            if place not in plain:
+                letter.state, letter.pale = _PARTLY, True
+
+    def _kept(self, letter: _Letter, look: tuple[bool, int, int]) -> float:
+        """How much of its own contrast pale print still has under a marker, or 0 if
+        that is too little to see. A nearly solid box over black text leaves a trace as
+        faint, but that is a small part of what black had."""
+        pixels, color = self.page.pixels, letter.span.color
+        if pixels is None or color is None or is_light(color):
+            return 0.0
+        own, left = 255 - pixels.grey_of(color), look[2] - look[1]
+        if own > _PALE or left < _TRACE or left < 0.35 * own:
+            return 0.0
+        return min(left / own, 1.0)
 
     # pictures, and text nobody can see
 
@@ -973,6 +1005,8 @@ class _Page:
         return False
 
     def _hide(self, letter: _Letter, share: float) -> None:
+        if letter.pale:
+            return
         box, order = letter.char.bbox, letter.span.paint_order
         photo = any(
             not image.gradient
@@ -1827,6 +1861,11 @@ def _finding(group: list[_Piece], page: _Page) -> Finding:
             f"{what} are in the file, but the page leaves no trace of them: they are cut "
             f"away or have no size. Anyone can copy them"
         )
+    elif first.kind == _OUTSIDE:
+        reason = (
+            f"{what} lie outside the visible page. No viewer shows them, but anyone can "
+            f"enlarge the page again or copy the text"
+        )
     elif first.kind == _LAYER:
         reason = (
             f"{what} are on a layer that is switched off: viewers do not show them, "
@@ -1876,6 +1915,41 @@ def _hidden_layers(content: PageContent) -> list[Finding]:
         if _says_something(piece):
             pieces.append(piece)
     return [_finding(pieces, _Page(content))] if pieces else []
+
+
+def _outside(content: PageContent, known: list[Finding]) -> list[Finding]:
+    """Text beside the visible page, as a cropped page has it, in one finding. MuPDF
+    puts such letters in no line of their own, so they are told apart by baseline."""
+    pixels = content.pixels
+    if content.skimmed or pixels is None:
+        return []
+    width, height = pixels.size
+    told = {n for f in known for c in f.covered for n in c.glyphs}
+    lines: dict[tuple, list[_Letter]] = defaultdict(list)
+    for span in content.spans:
+        if not sticks_out(span.bbox, pixels.size):
+            continue
+        for char in span.chars:
+            x0, y0, x1, y1 = char.bbox
+            sides = x1 <= 0, y1 <= 0, x0 >= width, y0 >= height
+            if not any(sides) or not told.isdisjoint(char.glyphs):
+                continue
+            letter = _letter(char, span)
+            if letter is not None:
+                letter.share = 1.0
+                lines[char.line, sides, round(letter.base)].append(letter)
+    pieces = []
+    for line in lines.values():
+        line.sort(key=lambda x: x.char.order)
+        piece = _Piece(line, _OUTSIDE, _read(line))
+        if _says_something(piece):
+            pieces.append(piece)
+    pieces.sort(key=lambda p: p.letters[0].char.order)
+    return [_finding(pieces, _Page(content))] if pieces else []
+
+
+def sticks_out(box: BBox, size: tuple[float, float]) -> bool:
+    return box[0] < 0 or box[1] < 0 or box[2] > size[0] or box[3] > size[1]
 
 
 def _hidden_notes(content: PageContent) -> list[Finding]:
@@ -1966,6 +2040,7 @@ def _page_note(page: PageContent, code: str, reason: str) -> Finding:
 def detect_page(page: PageContent) -> list[Finding]:
     """Classify one page. Always returns at least one finding, leaks first."""
     findings = _covered_text(page) if page.spans else []
+    findings += _outside(page, findings)
     findings += _hidden_layers(page)
     findings += _hidden_notes(page)
     findings.sort(key=lambda f: f.verdict is not Verdict.FAKE_REDACTION)
@@ -2008,4 +2083,5 @@ __all__ = [
     "detect_page",
     "hides",
     "may_hide",
+    "sticks_out",
 ]

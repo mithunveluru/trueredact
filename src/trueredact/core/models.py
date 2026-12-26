@@ -28,6 +28,8 @@ Color = tuple[float, float, float]
 class Pixels(Protocol):
     """What the detector may ask about the rendered page. See core/pixels.py."""
 
+    size: tuple[float, float]
+
     def look(self, box: BBox) -> tuple[bool, int, int] | None: ...
 
     def on_page(self, box: BBox) -> bool: ...

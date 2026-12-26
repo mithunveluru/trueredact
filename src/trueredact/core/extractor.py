@@ -53,7 +53,7 @@ from math import hypot, prod
 import pymupdf
 import pymupdf.mupdf as _mupdf
 
-from .detector import is_light, may_hide
+from .detector import is_light, may_hide, sticks_out
 from .geometry import BBox, Grid, Point, Region, area, intersect, union
 from .models import (
     CUTS_ONLY,
@@ -999,6 +999,12 @@ def _may_miss_something(content: PageContent, trace: list[dict]) -> bool:
     boxes_so_far: list[BBox] = []
     for raw in trace:
         if raw["type"] == CUTS_ONLY:
+            return True
+        if sticks_out(_bbox(raw["bbox"]), pixels.size) and any(
+            _is_letter(code)
+            and (box[2] <= 0 or box[3] <= 0 or box[0] >= size[2] or box[1] >= size[3])
+            for code, _, _, box in raw["chars"]
+        ):
             return True
         if raw["type"] == 3 or (raw.get("opacity") or 0.0) <= 0.05:
             continue

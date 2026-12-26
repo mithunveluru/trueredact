@@ -191,5 +191,6 @@ def test_light_text_partly_off_its_bar_is_read_closely():
     assert not content(_heading((0.1, 0.2, 0.5), at=350)).skimmed
 
 
-def test_light_text_beside_the_page_needs_no_picture():
-    assert content(_heading((0.1, 0.2, 0.5), at=-300)).skimmed
+def test_text_beside_the_page_is_read_letter_by_letter():
+    """Nobody can see it, so it is told."""
+    assert not content(_heading((0.1, 0.2, 0.5), at=-300)).skimmed

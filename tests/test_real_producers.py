@@ -59,10 +59,16 @@ def scan(name):
 )
 def test_exactly_the_covered_words_come_back(name, hidden):
     findings = scan(name)
-    assert {f.verdict for f in findings} <= {Verdict.FAKE_REDACTION, Verdict.CLEAN}
-    assert sorted(f.recovered_text for f in findings if f.recovered_text) == sorted(
-        hidden
-    )
+    leaks = [f for f in findings if f.verdict is Verdict.FAKE_REDACTION]
+    assert sorted(f.recovered_text for f in leaks) == sorted(hidden)
+    unsure = [f for f in findings if f.verdict is Verdict.UNCERTAIN]
+    assert [(f.code, f.recovered_text) for f in unsure] == [
+        ("not_shown", text) for text in OUTSIDE.get(name, [])
+    ]
+
+
+OUTSIDE = {"pdftex-slides": ["Second"]}
+"""Words kept for a later slide wait far outside the page."""
 
 
 def test_highlights_and_labels_are_not_covers():

@@ -12,6 +12,7 @@ from .core.attachments import has_attachments
 from .core.detector import detect_page
 from .core.extractor import extract_page, read_letters, text_trace
 from .core.fixer import FixedCopy, Progress, make_fixed_copy, readable_text
+from .core.geometry import intersect
 from .core.loader import LoadError, load_bytes
 from .core.models import TOO_MUCH, Finding, Verdict
 from .core.workload import too_much
@@ -250,7 +251,12 @@ def _finding_to_dict(finding: Finding, page: pymupdf.Page) -> dict:
         "code": finding.code,
         "text": text,
         "words": len(text.split()),
-        "boxes": [_displayed(c.bbox, page) for c in finding.covered],
+        # Text beside the page has no place on it that could be marked
+        "boxes": [
+            _displayed(c.bbox, page)
+            for c in finding.covered
+            if intersect(c.bbox, (0.0, 0.0, page.cropbox.width, page.cropbox.height))
+        ],
         "cover": [_displayed(box, page) for box in finding.covers],
         "fixable": bool(finding.covered),
         "reason": finding.reason,

@@ -461,3 +461,76 @@ def test_mupdf_reads_a_page_only_under_the_lock(monkeypatch):
         watch(pymupdf.mupdf, name)
     assert ("covered", NAME) in answer(build(f"0 g {BOX} f"))
     assert unlocked == []
+
+
+def cropped(content, box, turn=0):
+    doc = pymupdf.open("pdf", build(content))
+    doc[0].set_cropbox(pymupdf.Rect(box))
+    doc[0].set_rotation(turn)
+    return doc.tobytes()
+
+
+def scanned(data):
+    session = Session(data, max_pages=9, max_bytes=10_000_000)
+    session.scan_page(1)
+    return session, session.result()["findings"]
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+def test_words_outside_the_visible_page_are_told_and_go_when_asked(turn):
+    data = cropped(
+        "BT /helv 12 Tf 60 150 Td (All is well) Tj 0 -110 Td (Clara Stone) Tj "
+        "0 -14 Td (Ruth Fox) Tj ET",
+        (0, 0, 300, 220),
+        turn,
+    )
+    session, findings = scanned(data)
+    assert [(f["verdict"], f["code"]) for f in findings] == [("uncertain", "not_shown")]
+    finding = findings[0]
+    assert finding["text"].split() == ["Clara", "Stone", "Ruth", "Fox"]
+    assert finding["boxes"] == [] and finding["fixable"]
+    assert "outside the visible page" in finding["reason"]
+    assert not session.fix([])["ok"]
+    result = session.fix([finding["id"]])
+    assert result["ok"], result
+    raw = pymupdf.open("pdf", result["data"])
+    raw[0].set_cropbox(raw[0].mediabox)
+    text = raw[0].get_text()
+    assert "All is well" in text and "hello office" in text
+    assert not {"Clara", "Stone", "Ruth", "Fox"} & set(text.split())
+    assert answer(result["data"]) == []
+
+
+def test_a_name_cut_by_the_edge_of_the_page_is_told():
+    data = cropped("BT /helv 12 Tf 60 150 Td (John Smith) Tj ET", (0, 0, 97, 300))
+    [(code, text)] = answer(data)
+    assert code == "not_shown" and "mith" in text.split() and "John" not in text
+
+
+def test_only_a_mark_outside_the_page_is_no_text():
+    data = cropped(
+        "BT /helv 12 Tf 60 150 Td (Well) Tj 0 -110 Td (. -) Tj ET", (0, 0, 300, 220)
+    )
+    assert answer(data) == []
+
+
+def marked(text_color, over, strength=0.4):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=200)
+    page.insert_text((40, 100), "Harriet Quill 1111 illicit", color=text_color)
+    page.draw_rect((38, 88, 250, 104), fill=over, color=None, fill_opacity=strength)
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize("over", [(1, 1, 0), (1, 0.9, 0), (0.6, 1, 0.6)])
+@pytest.mark.parametrize("grey", [0.6, 0.7, 0.75, 0.8, 0.85, 0.9])
+def test_pale_print_under_a_marker_is_no_leak(grey, over):
+    findings = scanned(marked((grey,) * 3, over))[1]
+    assert {f["verdict"] for f in findings} <= {"uncertain"}
+
+
+@pytest.mark.parametrize("ink", [(0, 0, 0), (0.3, 0.3, 0.3), (1, 1, 1)])
+@pytest.mark.parametrize("over", [(1, 1, 1), (1, 1, 0), (0, 0, 0)])
+def test_a_nearly_solid_box_still_hides(ink, over):
+    findings = scanned(marked(ink, over, 0.93))[1]
+    assert [f["verdict"] for f in findings] == ["leak"]
