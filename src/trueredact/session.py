@@ -106,7 +106,7 @@ class Session:
             if page not in self._pages:
                 self.scan_page(page)
         entries = {f["id"]: f for p in self._pages.values() for f in p["findings"]}
-        unknown = [name for name in include if name not in entries]
+        unknown = [str(name) for name in include if str(name) not in entries]
         if unknown:
             raise ValueError(f"no finding is called {', '.join(unknown)}")
         chosen = set(include)
@@ -114,14 +114,18 @@ class Session:
             name: self._found[name]
             for page in sorted(self._pages)
             for name in (f["id"] for f in self._pages[page]["findings"])
-            if entries[name]["verdict"] == "leak" or name in chosen
+            if name in self._found
+            and (entries[name]["verdict"] == "leak" or name in chosen)
         }
+        others = [f for name, f in self._found.items() if name not in wanted]
         damaged = {f["page"] for f in entries.values() if f["code"] == "unreadable"}
         if wanted:
             self._read_other_pages()
         copy = make_fixed_copy(
-            self._data, wanted, list(self._readable.values()), damaged
+            self._data, wanted, others, list(self._readable.values()), damaged
         )
+        # A page that could not even be opened has a finding but nothing to remove
+        copy.manual += [name for name in entries if name in chosen - wanted.keys()]
         return {
             "ok": copy.data is not None and not copy.leak_left,
             "data": copy.data,

@@ -26,8 +26,8 @@ Token = tuple[str, int, int]
 """Kind, start and end."""
 
 
-def tokens(data: bytes) -> Iterator[Token]:
-    at, size = 0, len(data)
+def tokens(data: bytes, at: int = 0) -> Iterator[Token]:
+    size = len(data)
     while at < size:
         match = _TOKEN.match(data, at)
         if match is None:
@@ -133,6 +133,37 @@ def rewrite_strings(described: bytes, change: Callable[[str], str | None]) -> by
     return b"".join([*out, described[done:]])
 
 
+_WITH_TEXT = re.compile(rb"<<(?=[^<>]*[(<])")
+"""The start of every dictionary that can hold a text, and of a few that do not."""
+
+
+def rewrite_properties(data: bytes, change: Callable[[str], str | None]) -> bytes:
+    """A content stream with some of the texts in its marks replaced, as in
+    `rewrite_strings`. Text that is painted is left alone."""
+    out: list[bytes] = []
+    done = looked = 0
+    for match in _WITH_TEXT.finditer(data):
+        if match.start() < looked:
+            continue
+        depth, end, marks = 0, 0, False
+        for kind, start, stop in tokens(data, match.start()):
+            looked = stop
+            word = data[start:stop]
+            if kind == "mark" and word in (b"<<", b">>"):
+                depth += 1 if word == b"<<" else -1
+                end = end or (0 if depth else stop)
+            elif kind == "word" and word not in (b"true", b"false", b"null", b"R"):
+                marks = word in (b"BDC", b"DP")
+                break
+            elif end:
+                break
+        if end and marks:
+            new = rewrite_strings(data[match.start() : end], change)
+            out += [data[done : match.start()], new]
+            done = end
+    return b"".join([*out, data[done:]])
+
+
 def decode_text(value: bytes) -> str:
     """A text value as people read it: UTF-16 or UTF-8 if marked so, else bytes."""
     if value[:2] == b"\xfe\xff":
@@ -158,11 +189,30 @@ class Marked:
     end: int
     """Where its properties are."""
     mcid: int | None
+    name: str = ""
+    """Of its properties, if they are kept with the resources of the stream."""
+    label: tuple = ()
+    """Its tag and properties, the same however they are written."""
     shown: bytearray = field(default_factory=bytearray)
+
+    @property
+    def key(self) -> tuple:
+        return self.label, bytes(self.shown)
 
 
 _MCID = re.compile(rb"/MCID\s+(\d+)")
-_DESCRIPTION = re.compile(rb"/ActualText\b")
+DESCRIPTIONS = ("ActualText", "Alt", "E")
+"""What a screen reader says instead of the letters: the text itself, a description,
+and the long form of an abbreviation."""
+
+
+def _plain(kind: str, raw: bytes) -> object:
+    if kind in ("string", "hex"):
+        return string_value(raw)
+    try:
+        return float(raw) if kind == "number" else raw
+    except ValueError:
+        return raw
 
 
 def marked_stretches(
@@ -188,7 +238,17 @@ def marked_stretches(
         if word in (b"BMC", b"BDC"):
             first = operands[1][1] if len(operands) > 1 else start
             mcid = _MCID.search(data, first, start)
-            mark = Marked(number, first, start, int(mcid[1]) if mcid else None)
+            named = word == b"BDC" and len(operands) == 2 and operands[1][0] == "name"
+            mark = Marked(
+                number,
+                first,
+                start,
+                int(mcid[1]) if mcid else None,
+                data[operands[1][1] + 1 : operands[1][2]].decode("latin-1")
+                if named
+                else "",
+                tuple(_plain(kind, data[a:b]) for kind, a, b in operands),
+            )
             found.append(mark)
             opened.append(mark)
         elif word == b"EMC" and opened:
@@ -210,17 +270,16 @@ def marked_stretches(
 
 
 def without_descriptions(data: bytes, marks: list[Marked]) -> bytes:
-    """The stream without the spoken text (ActualText) of these stretches."""
+    """The stream without what a screen reader would say for these stretches."""
+    keys = {b"/" + key.encode() for key in DESCRIPTIONS}
     out: list[bytes] = []
     done = 0
     for mark in sorted(marks, key=lambda m: m.start):
-        key = _DESCRIPTION.search(data, mark.start, mark.end)
-        if key is None or key.start() < done:
-            continue
-        value = next(
-            (t for t in tokens(data[key.end() : mark.end]) if t[0] != "gap"), None
-        )
-        if value is not None:
-            out.append(data[done : key.start()])
-            done = key.end() + value[2]
+        key = None
+        for kind, start, end in tokens(data[mark.start : mark.end]):
+            if key is not None and kind in ("string", "hex"):
+                out.append(data[done : mark.start + key])
+                done = mark.start + end
+            named = kind == "name" and data[mark.start + start : mark.start + end]
+            key = start if named in keys else None
     return b"".join([*out, data[done:]])

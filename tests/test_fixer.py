@@ -13,6 +13,8 @@ import test_covers as covers
 from fixtures import generate_fixtures as fx
 from test_real_producers import REAL
 
+from trueredact.core import fixer
+from trueredact.core.content import rewrite_properties
 from trueredact.core.extractor import painted_glyphs
 from trueredact.session import Session
 
@@ -1003,3 +1005,328 @@ def test_the_cost_grows_with_the_pages_and_not_faster():
 
     small = min(cost(8) for _ in range(2))
     assert cost(32) < 5.5 * small + 0.5
+
+
+# ------------------------------------------------- files with something missing
+
+
+def written_by_hand(objects):
+    """A file made of these objects. Other numbers are not in its table."""
+    out, places = b"%PDF-1.7\n", {}
+    for number, body in objects.items():
+        places[number] = len(out)
+        out += b"%d 0 obj\n%b\nendobj\n" % (number, body)
+    table = b"xref\n0 1\n0000000000 65535 f \n"
+    for number in sorted(places):
+        table += b"%d 1\n%010d 00000 n \n" % (number, places[number])
+    size = max(places) + 1
+    end = b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n"
+    return out + table + end % (size, len(out))
+
+
+def leaky(**more):
+    """Objects of a page with a covered name. Numbers 6 and 7 are not used."""
+    content = f"BT /F 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)}".encode()
+    return {
+        1: b"<</Type/Catalog/Pages 2 0 R%b>>" % more.get("root", b""),
+        2: b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R"
+        b"/Resources<</Font<</F 5 0 R>>>>%b>>" % more.get("page", b""),
+        4: b"<</Length %d>>stream\n%b\nendstream" % (len(content), content),
+        5: b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        8: b"<</Note(Mary Jones)>>",
+        9: b"<</Kept 8 0 R>>",
+    }
+
+
+def test_numbers_the_file_does_not_use_are_no_problem():
+    """TeX files changed by other programs leave numbers out of the table, here 6 and
+    7. MuPDF raises an error for those instead of reading them as empty."""
+    data = written_by_hand(leaky(root=b"/Extra 9 0 R/Lost 6 0 R"))
+    with pytest.raises(Exception, match="cannot find object"):
+        pymupdf.open("pdf", data).xref_object(6)
+    check(data)
+
+
+def test_a_structure_that_points_nowhere_is_no_problem():
+    data = written_by_hand(
+        leaky(root=b"/StructTreeRoot 10 0 R")
+        | {
+            10: b"<</Type/StructTreeRoot/K[11 0 R 6 0 R]>>",
+            11: b"<</S/P/Pg 3 0 R/K 7 0 R/Alt(Something)>>",
+        }
+    )
+    check(data)
+
+
+def test_an_object_that_cannot_be_read_is_never_passed_over(monkeypatch):
+    """The words could be in it, so nobody can say that they are gone."""
+    data = written_by_hand(leaky(root=b"/Extra 9 0 R"))
+    whole = pymupdf.Document.xref_object
+
+    def broken(doc, xref, *args, **kwargs):
+        if xref == 9:
+            raise RuntimeError("code=7: broken object")
+        return whole(doc, xref, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "xref_object", broken)
+    _, answer = fix(data)
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["_write", "_unpainted_drawings", "_every_glyph", "_same_picture", "detect_page"]
+    + ["_hide_elsewhere", "_forget_structure", "_is_signed", "_secrets"],
+)
+def test_no_step_can_fail_without_an_answer(monkeypatch, step):
+    def fails(*args, **kwargs):
+        raise MemoryError("made up")
+
+    monkeypatch.setattr(fixer, step, fails)
+    _, answer = fix(fx.fake_redacted())
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
+    assert answer["removed"] == []
+    assert not any(answer["checks"].values())
+
+
+def test_a_check_that_fails_names_the_spots(monkeypatch):
+    """Never a refusal without a reason or a place."""
+    detect = fixer.detect_page
+
+    def sees_more(content):
+        return detect(fx_content) if content.page_number == 1 else detect(content)
+
+    leak = pymupdf.open("pdf", covers.build(NAME_BOX))
+    fx_content = fixer.extract_page(leak[0], 1)
+    monkeypatch.setattr(fixer, "detect_page", sees_more)
+    _, answer = fix(fx.fake_redacted())
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
+
+
+def test_a_chosen_page_that_cannot_be_opened_is_named():
+    session = Session(fx.fake_redacted(), **LIMITS)
+    load = session._doc.load_page
+    session._doc.load_page = lambda number: load(99)
+    (finding,) = session.scan_page(1)["findings"]
+    assert finding["code"] == "unreadable"
+    answer = session.fix([finding["id"]])
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
+
+
+# --------------------------------------- hidden letters that the scan leaves out
+
+
+def narrow():
+    """A font with one narrow letter, a bar, like the l in ill."""
+
+    def add(doc, page):
+        glyph, font = doc.get_new_xref(), doc.get_new_xref()
+        doc.update_object(glyph, "<<>>")
+        doc.update_stream(glyph, b"250 0 0 0 200 700 d1 0 0 200 700 re f")
+        doc.update_object(
+            font,
+            "<</Type/Font/Subtype/Type3/FontBBox[0 0 250 700]/FontMatrix[.001 0 0 .001 0 0]"
+            f"/FirstChar 65/LastChar 65/Widths[250]/CharProcs<</A {glyph} 0 R>>"
+            "/Encoding<</Type/Encoding/Differences[65 /A]>>/Resources<<>>>>",
+        )
+        owner = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+        doc.xref_set_key(owner, "Font/T3", f"{font} 0 R")
+
+    return add
+
+
+def test_a_covered_letter_beside_the_same_readable_one_goes_too():
+    """The scan takes it for a harmless copy, painted again a little further on."""
+    data = raw(
+        "BT /T3 20 Tf 50 240 Td (AAAAAAAA) Tj ET 0 0 1 rg 59.8 235 20.2 25 re f",
+        narrow(),
+    )
+    before, answer = fix(data)
+    assert before["findings"][0]["words"] == 1
+    assert answer["ok"], answer
+    codes = shown_bytes(pymupdf.open("pdf", answer["data"])[0].read_contents())
+    assert codes == b"AAAA"
+
+
+def test_a_real_file_without_letter_names_keeps_nothing_under_the_box():
+    doc = pymupdf.open("pdf", (REAL / "chrome-part.pdf").read_bytes())
+    for xref in range(1, doc.xref_length()):
+        if doc.xref_get_key(xref, "ToUnicode")[0] != "null":
+            doc.xref_set_key(xref, "ToUnicode", "null")
+    data = doc.tobytes()
+    before, answer = fix(data)
+    assert answer["ok"], answer
+    after = pymupdf.open("pdf", answer["data"])[0]
+    covers_ = [pymupdf.Rect(d["rect"]) for d in after.get_drawings() if d["fill"]]
+    left = [
+        c["origin"]
+        for block in after.get_text("rawdict")["blocks"]
+        for line in block.get("lines", ())
+        for span in line["spans"]
+        for c in span["chars"]
+        if not c["c"].isspace()
+        and any(
+            box.x0 < (c["bbox"][0] + c["bbox"][2]) / 2 < box.x1
+            and box.y0 < c["origin"][1] - 0.25 * span["size"] < box.y1
+            for box in covers_
+        )
+    ]
+    assert before["verdict"] == "leak"
+    assert left == []
+
+
+def test_a_glyph_the_file_calls_nothing_goes_with_its_word():
+    """Cairo and LibreOffice say with an empty text that a glyph belongs to the one
+    before. The scan skips it, and it stayed under the box."""
+    data = raw(
+        "BT /helv 12 Tf 50 240 Td (Mary ) Tj /Span <</ActualText <feff>>> BDC (Q) Tj "
+        f"EMC ( Jones) Tj ET{bar(240)} "
+        "BT /helv 12 Tf 50 200 Td (Dear ) Tj /Span <</ActualText <feff>>> BDC (Z) Tj "
+        "EMC ( Ann) Tj ET"
+    )
+    _, answer = fix(data)
+    assert answer["ok"], answer
+    content = pymupdf.open("pdf", answer["data"])[0].read_contents()
+    assert shown_bytes(content).replace(b"\xfe\xff", b"") == b"Dear Z Ann"
+
+
+# --------------------------------------------- descriptions, previews, old copies
+
+
+def test_every_kind_of_description_goes_with_the_letters():
+    said = " ".join(f"/{key} (Mary, sales)" for key in ("ActualText", "Alt", "E"))
+    data = tagged(
+        f"/Span <</MCID 0 {said}>> BDC BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET EMC "
+        f"/P <</MCID 1 /Alt (Greeting)>> BDC BT /helv 12 Tf 50 200 Td (Hello) Tj ET EMC"
+        f"{bar(240)}",
+        "/S/P/K[ELEMENT1 ELEMENT2]/T(Chapter)",
+        f"/S/Span/Pg PAGE/K 0 /T(Mary, sales) {said}",
+        "/S/P/Pg PAGE/K 1/Alt(Greeting)/T(Second)",
+    )
+    fixed = check(data)
+    assert search(fixed, "Mary", "sales") == []
+    for kept in ("Greeting", "Chapter", "Second"):
+        assert search(fixed, kept), kept
+
+
+def test_a_description_goes_when_only_part_of_its_letters_do():
+    data = raw(
+        "/Span <</Alt (Dear Mary J)>> BDC BT /helv 12 Tf 50 240 Td (Dear Mary Jones) "
+        "Tj ET EMC 0 g 78 236 100 14 re f"
+    )
+    assert search(check(data), "Mary") == []
+
+
+def test_a_description_kept_with_the_resources_goes_too():
+    def add(doc, page):
+        owner = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+        far = doc.get_new_xref()
+        doc.update_object(far, "<</Alt(Mary, sales)/MCID 4>>")
+        said = f"/A <</ActualText(Mary, sales)>>/B {far} 0 R/C <</Alt(Greeting)>>"
+        doc.xref_set_key(owner, "Properties", f"<<{said}>>")
+
+    data = raw(
+        "BT /helv 12 Tf 50 240 Td /Span /A BDC (Dear Mary) Tj EMC /Span /B BDC "
+        "( Jones and) Tj EMC ET 0 g 78 236 65 14 re f "
+        "BT /helv 12 Tf 50 200 Td /Span /C BDC (Hello) Tj EMC ET",
+        add,
+    )
+    fixed = check(data)
+    assert search(fixed, "sales") == []
+    assert search(fixed, "Greeting")
+
+
+def test_a_description_somewhere_else_does_not_say_the_name():
+    """The letters of this one stay, so only the name is taken out of it."""
+    data = raw(
+        f"BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)} "
+        "/Figure <</Alt (Signed by Mary Jones \\(sales\\))/MCID 3>> BDC 9 9 20 20 re f "
+        "EMC /Note <</Contents (mary jones)>> DP"
+    )
+    fixed = check(data)
+    assert search(fixed, "Mary", "mary") == []
+    content = pymupdf.open("pdf", fixed)[0].read_contents().lower()
+    assert "igned by".encode("utf-16-be").hex().encode() in content
+
+
+def test_descriptions_of_words_beside_the_box_stay():
+    """Hindi needs them: without its description a glyph reads as a wrong letter."""
+    data = raw(
+        "BT /helv 12 Tf 50 240 Td /Span <</ActualText <feff0915>>> BDC (Q) Tj EMC "
+        "/Span <</ActualText (Mary)>> BDC (Mary) Tj EMC ET 0 g 60 236 60 14 re f "
+        "BT /helv 12 Tf 50 200 Td /Span <</ActualText <feff0924 093f>/X 1.50>> BDC "
+        "(Z) Tj EMC ET"
+    )
+    before, answer = fix(data)
+    assert answer["ok"], (before, answer)
+    assert text(answer["data"]).split() == ["\u0915", "\u0924\u093f"]
+
+
+def test_the_description_of_a_link_under_the_box_goes():
+    def add(doc, page):
+        page.insert_link(
+            {
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(50, 50, 120, 62),
+                "uri": "mailto:mj@example.org",
+            }
+        )
+        link = doc.xref_get_key(page.xref, "Annots")[1].strip("[]").split()[0]
+        doc.xref_set_key(
+            doc.pdf_catalog(),
+            "StructTreeRoot",
+            f"<</K<</S/Link/K<</Type/OBJR/Obj {link} 0 R>>>>>>",
+        )
+        element = doc.get_new_xref()
+        doc.update_object(
+            element, f"<</S/Link/K[<</Type/OBJR/Obj {link} 0 R>>]/Alt(Mail to MJ)>>"
+        )
+        doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"<</K {element} 0 R>>")
+
+    data = raw(f"BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)}", add)
+    assert search(check(data), "Mail to", "mj@") == []
+
+
+def test_old_pictures_and_private_copies_of_the_page_go():
+    data = written_by_hand(
+        leaky(
+            root=b"/Metadata 11 0 R/PieceInfo<</Draw<</Private 10 0 R>>>>",
+            page=b"/Thumb 10 0 R/PieceInfo<</Draw<</Private 10 0 R>>>>",
+        )
+        | {
+            10: b"<</Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace"
+            b"/DeviceGray/Length 4>>stream\nWXYZ\nendstream",
+            11: b"<</Type/Metadata/Subtype/XML/Length 103>>stream\n<x><xmp:Thumbnails>"
+            b"<a><xmpGImg:image>OLDPAGE</xmpGImg:image></a></xmp:Thumbnails><t>Kept"
+            b"</t><xmp:Thumbnails/></x>\nendstream",
+        }
+    )
+    fixed = check(data)
+    assert search(fixed, "WXYZ", "OLDPAGE", "/Thumb ", "PieceInfo") == []
+    assert search(fixed, "Kept")
+
+
+def test_a_stream_in_an_old_encoding_is_read_too():
+    def add(doc, page):
+        script = doc.get_new_xref()
+        doc.update_object(script, "<<>>")
+        doc.update_stream(script, "var café = 'Mary Jones';".encode("latin-1"))
+        doc.xref_set_key(
+            doc.pdf_catalog(), "OpenAction", f"<</S/JavaScript/JS {script} 0 R>>"
+        )
+
+    check(raw(f"BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET{bar(240)}", add))
+
+
+def test_marks_in_the_content_are_read_in_time():
+    """Openings without an end must not make the search start over again and again."""
+
+    def cost(count):
+        started = time.process_time()
+        for part in (b"<<", b"<</A(", b"<</A(x) ", b"<</A(x)>> BDC ", b"(a << b) Tj "):
+            rewrite_properties(part * count, lambda text: None)
+        return time.process_time() - started
+
+    small = min(cost(20_000) for _ in range(2))
+    assert cost(80_000) < 6 * small + 0.2
