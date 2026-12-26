@@ -875,6 +875,25 @@ def test_a_copy_that_fails_a_check_is_not_written(
     assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
 
 
+def test_fix_says_why_there_is_no_copy(leaky, tmp_path, capsys, monkeypatch):
+    answer = {
+        "ok": False,
+        "data": None,
+        "removed": [],
+        "checks": dict.fromkeys(("rescan", "text_gone", "neighbours_kept"), False),
+        "manual": ["p1-1"],
+        "notes": [],
+        "reason": "a part of the file cannot be read\x1b[2J",
+    }
+    monkeypatch.setattr(cli.Session, "fix", lambda self, include: answer)
+    assert main(["fix", leaky]) == EXIT_LEAK
+    out = capsys.readouterr().out
+    assert "no copy was made: a part of the file cannot be read" in out
+    assert "\x1b" not in out
+    assert "checked the new copy" not in out, "there was none"
+    assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
+
+
 def test_fix_tells_about_a_signature(leaky, capsys, monkeypatch):
     real = cli.Session.fix
     monkeypatch.setattr(

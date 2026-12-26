@@ -502,7 +502,8 @@ def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str
     lines = [f"fixing {_one_line(pdf)} ({result['page_count']} page(s))", ""]
     if gone:
         lines += [f"removed from {len(gone)} place(s):", *_places(gone), ""]
-    if gone or by_hand:
+    reason = answer.get("reason")
+    if (gone or by_hand) and not reason:
         lines.append("checked the new copy:")
         for name, words in _CHECKS.items():
             lines.append(
@@ -533,7 +534,8 @@ def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str
     if target is None:
         if not gone and not by_hand:
             lines.append("No hidden text was found that could be removed.")
-        lines.append("So no copy was made.")
+        why = f": {_one_line(reason)}" if reason else ""
+        lines.append(f"So no copy was made{why}.")
     return "\n".join(lines)
 
 
