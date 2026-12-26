@@ -1081,6 +1081,14 @@ def _still_readable(
     of the pages. A word is left out on pages that have the whole phrase, and where it
     is an ordinary one: written small and without digits, or elsewhere in the document
     mostly written small, such as The."""
+    small = Counter[str]()
+    large = Counter[str]()
+    for word in re.findall(r"[^\W\d_]+", " ".join(readable.values())):
+        (small if word.islower() else large)[word.casefold()] += 1
+    # Reading a page again takes long, so not for words that are left out anyway
+    secrets = [
+        s for s in secrets if not s.single or small[s.letters] <= large[s.letters]
+    ]
     pages: dict[Secret, list[int]] = defaultdict(list)
     shown: dict[Secret, str] = {}
     for number, text in sorted(texts.items()):
@@ -1097,10 +1105,6 @@ def _still_readable(
             ):
                 pages[secret].append(number + 1)
                 shown.setdefault(secret, here)
-    small = Counter[str]()
-    large = Counter[str]()
-    for word in re.findall(r"[^\W\d_]+", " ".join(readable.values())):
-        (small if word.islower() else large)[word.casefold()] += 1
     told: list[dict] = []
     whole: list[Secret] = []
     for secret in sorted(shown, key=lambda s: (s.single, -len(s.letters))):

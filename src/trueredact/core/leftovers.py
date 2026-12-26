@@ -89,6 +89,9 @@ _BASE64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/_-]{12,}={0,2}")
 _BASE64_LETTERS = 5
 """Every long word could be base64, and what comes out is then chance."""
 
+_TOGETHER = 50_000
+_BINARY = re.compile(r"[\x00-\x08\x0e-\x1f]")
+
 Found = tuple[Secret, str]
 
 
@@ -97,10 +100,20 @@ def left_in(doc: pymupdf.Document, secrets: Iterable[Secret]) -> list[Found]:
     search = _Search(secrets)
     if not search.wanted:
         return []
+    # Many small texts are looked at together, because one by one takes much longer
+    waiting: dict[str, list[tuple[str, list[str]]]] = {}
+    sizes: dict[str, int] = {}
     for place, texts, kind in _everything(doc):
-        search.look(place, texts, kind)
-        if len(search.found) == len(search.wanted):
-            break
+        if kind == "raw" and any(_BINARY.search(text) for text in texts):
+            search.look(place, texts, kind)
+            continue
+        waiting.setdefault(kind, []).append((place, texts))
+        sizes[kind] = sizes.get(kind, 0) + sum(map(len, texts))
+        if sizes[kind] > _TOGETHER:
+            search.look_at_all(waiting.pop(kind), kind)
+            sizes[kind] = 0
+    for kind, parts in waiting.items():
+        search.look_at_all(parts, kind)
     return list(search.found.items())
 
 
@@ -328,6 +341,18 @@ class _Search:
         for secret in secrets:
             if "\ufffd" not in secret.letters:
                 self.wanted[secret] = _expression(secret.letters)
+
+    def look_at_all(self, parts: list[tuple[str, list[str]]], kind: str) -> None:
+        known = set(self.found)
+        self.look("", [text for _, texts in parts for text in texts], kind)
+        new = self.found.keys() - known
+        for secret in new:
+            del self.found[secret]
+        if new:
+            for place, texts in parts:
+                self.look(place, texts, kind)
+        for secret in new:
+            self.found.setdefault(secret, parts[0][0])
 
     def look(self, place: str, texts: list[str], kind: str) -> None:
         if kind in ("name", "state", "face"):
