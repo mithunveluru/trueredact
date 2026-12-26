@@ -75,6 +75,7 @@ from .models import (
     TextSpan,
     Verdict,
 )
+from .order import PaintOrder
 from .pictures import Blanked, Used, forget, old_left, replaced, shows_below
 from .pixels import PagePixels
 from .words import (
@@ -1770,9 +1771,11 @@ def _left_below(page: pymupdf.Page, findings: list[Finding]) -> set[int]:
         and f.shape.blend == "Normal"
         and (f.shape.alpha is None or f.shape.alpha >= _SOLID)
     )
+    operations = page.get_bboxlog()
+    place = PaintOrder(page, len(operations))
     covers = _Bands(
-        (box, (order, *box))
-        for order, (kind, box, *_) in enumerate(page.get_bboxlog())
+        (box, (place[number], *box))
+        for number, (kind, box, *_) in enumerate(operations)
         if kind == "fill-path"
         and any(
             max(abs(a - b) for a, b in zip(box, known, strict=True)) < 0.5
@@ -1791,7 +1794,8 @@ def _left_below(page: pymupdf.Page, findings: list[Finding]) -> set[int]:
             else:
                 x0, x1 = x0 + 0.3 * (x1 - x0), x1 - 0.3 * (x1 - x0)
             if text.strip() and any(
-                order > span["seqno"] and (a <= x0 and b <= y0 and x1 <= c and y1 <= d)
+                order > place[span["seqno"]]
+                and (a <= x0 and b <= y0 and x1 <= c and y1 <= d)
                 for order, a, b, c, d in covers.at(y0)
             ):
                 left.add(number)

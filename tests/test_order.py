@@ -8,6 +8,8 @@ import pymupdf
 import pytest
 
 from trueredact.core import extractor, order
+from trueredact.core.detector import detect_page
+from trueredact.core.fixer import _left_below
 from trueredact.session import Session
 
 NAME = "Jerome Pickard"
@@ -265,6 +267,14 @@ def test_the_cost_grows_with_the_fields_and_not_faster(monkeypatch):
     page = pymupdf.open("pdf", build(*many, cover()))[0]
     extractor.extract_page(page, 1)
     assert len(runs) <= 5 * 201
+
+
+def test_the_second_check_of_a_fix_knows_the_order():
+    """It counts letters still under a box, without help of the detector."""
+    data = build(field(), cover())
+    page = pymupdf.open("pdf", data)[0]
+    findings = detect_page(extractor.extract_page(page, 1))
+    assert len(_left_below(page, findings)) == len(NAME) - 1
 
 
 def test_a_box_that_viewers_draw_themselves():
