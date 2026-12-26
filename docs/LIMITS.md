@@ -71,9 +71,8 @@ disappear from a title this way.
 **What stays, although you may not expect it:**
 
 - **The same words where nobody covered them.** If a name is hidden on page 1 and printed
-  openly on page 2, it stays on page 2, and may stay in the title. The website and the
-  window tell you which words and pages. `trueredact fix` in the terminal does not tell you
-  yet.
+  openly on page 2, it stays on page 2, and may stay in the title. You are told which
+  words and pages, unless they are ordinary words.
 - **Words with fewer than 3 letters or digits** are not searched for in the rest of the file.
   They would match everywhere.
 - **Dates and numbers written another way.** If 12.05.1986 was hidden, 12/05/1986 is found,

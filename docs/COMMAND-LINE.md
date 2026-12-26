@@ -61,8 +61,8 @@ The original file was not changed.
   `file-partly-fixed.pdf`, and the output names the places that are left.
 - **If a check of the new copy fails, or cannot be made**, no copy is written. The last line
   says why, for example that a font does not name its letters or that a page is too heavy.
-- **The same words can stand uncovered on another page.** They are not removed there, and `fix`
-  does not point this out. The window does. Search the new file for the words yourself.
+- **The same words can stand uncovered on another page.** They are not removed there.
+  `fix` names the words and the pages, and ends with exit code 3.
 
 `--max-pages`, `--max-file-size-mb` and `-v` work as in `scan`.
 
@@ -93,7 +93,7 @@ py -P -m pip install "https://github.com/mithunveluru/trueredact/releases/downlo
 | 0 | nothing found, and every page could be checked | nothing is left of what was found |
 | 1 | hidden text found | hidden text is still there |
 | 2 | could not run, a report name is taken, or a report could not be written | could not run, or the copy could not be written |
-| 3 | no leak found, but something could not be decided | only undecided places are left |
+| 3 | no leak found, but something could not be decided | undecided places are left, or removed words can still be read on another page |
 | 130 | stopped with Ctrl+C | stopped with Ctrl+C |
 
 Code 1 wins over 2 when a leak was found and only a report could not be written. Code 0

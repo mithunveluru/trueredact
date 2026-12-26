@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"{EXIT_ERROR} scan could not run, {EXIT_UNCERTAIN} no leak found but "
             f"some pages could not be audited, {EXIT_STOPPED} stopped with Ctrl+C. "
             f"fix uses the same numbers for what is left: {EXIT_LEAK} means hidden text "
-            f"is still there."
+            f"is still there, {EXIT_UNCERTAIN} that there are places to look at yourself."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -495,6 +495,10 @@ _CHECKS = {
     "text_gone": "We searched the file for the removed words and found none left",
     "neighbours_kept": "All other text is still there",
 }
+_ONLY_UNCOVERED = (
+    "We searched the file for the removed words and found them only where they are "
+    "uncovered"
+)
 _NOTES = {
     "signature": "This PDF was signed. The signature no longer matches the fixed copy.",
     "marks_left": "Some removal marks had no text under them. "
@@ -531,9 +535,12 @@ def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str
     if gone:
         lines += [f"removed from {len(gone)} place(s):", *_places(gone), ""]
     reason = answer.get("reason")
+    elsewhere = answer.get("elsewhere") or []
     if (gone or by_hand) and not reason:
         lines.append("checked the new copy:")
         for name, words in _CHECKS.items():
+            if name == "text_gone" and elsewhere:
+                words = _ONLY_UNCOVERED
             lines.append(
                 f"  {'passed' if answer['checks'][name] else 'FAILED'}  {words}"
             )
@@ -546,6 +553,12 @@ def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str
             _BY_HAND,
             "",
         ]
+    if elsewhere:
+        lines.append("THESE WORDS CAN STILL BE READ, nobody covered them there:")
+        for entry in elsewhere:
+            pages = ", ".join(map(str, entry["pages"]))
+            lines.append(f"  page {pages}: {_one_line(repr(entry['text']))}")
+        lines += ["They were not removed there.", ""]
     if unsure:
         lines.append(f"not changed, could not be decided, {len(unsure)} place(s):")
         for finding, place in zip(unsure, _places(unsure), strict=True):
@@ -632,7 +645,7 @@ def _run_fix(args: argparse.Namespace) -> int:
     left = {f["verdict"] for f in result["findings"] if f["id"] not in removed}
     if "leak" in left:
         return EXIT_LEAK
-    return EXIT_UNCERTAIN if left else EXIT_CLEAN
+    return EXIT_UNCERTAIN if left or answer.get("elsewhere") else EXIT_CLEAN
 
 
 def main(argv: Sequence[str] | None = None) -> int:

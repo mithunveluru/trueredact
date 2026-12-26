@@ -1018,3 +1018,18 @@ def test_control_characters_cannot_steer_the_terminal(pdf, capsys):
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\x9b" not in out
     assert "a\\x1b[2Jb\\x9b.pdf" in out
+
+
+def test_fix_names_the_pages_where_the_words_still_stand(tmp_path, capsys):
+    doc = pymupdf.open()
+    for _ in range(2):
+        doc.new_page().insert_text((50, 100), "Signed by Eleanor Whitcombe")
+    doc[0].draw_rect(pymupdf.Rect(100, 86, 260, 104), color=None, fill=(0, 0, 0))
+    source = tmp_path / "contract.pdf"
+    source.write_bytes(doc.tobytes())
+    assert main(["fix", str(source)]) == EXIT_UNCERTAIN
+    printed = capsys.readouterr().out
+    assert "THESE WORDS CAN STILL BE READ, nobody covered them there:" in printed
+    assert "page 2: 'Eleanor Whitcombe'" in printed
+    assert "found them only where they are uncovered" in printed
+    assert "found none left" not in printed
