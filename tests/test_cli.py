@@ -10,6 +10,8 @@ import urllib.request
 import pymupdf
 import pytest
 from fixtures import generate_fixtures as fx
+from test_fixer import raw
+from test_fixer_pictures import HIDDEN, PAINT, pages
 
 from trueredact import cli, web
 from trueredact.cli import (
@@ -915,6 +917,9 @@ def test_a_copy_that_fails_a_check_is_not_written(
         "checks": {**checks, failed: False},
         "manual": ["p1-1"],
         "notes": [],
+        "elsewhere": [],
+        "pictures": [],
+        "left": [],
     }
     monkeypatch.setattr(cli.Session, "fix", lambda self, include: answer)
     assert main(["fix", leaky]) == EXIT_LEAK
@@ -931,6 +936,9 @@ def test_fix_says_why_there_is_no_copy(leaky, tmp_path, capsys, monkeypatch):
         "checks": dict.fromkeys(("rescan", "text_gone", "neighbours_kept"), False),
         "manual": ["p1-1"],
         "notes": [],
+        "elsewhere": [],
+        "pictures": [],
+        "left": [],
         "reason": "a part of the file cannot be read\x1b[2J",
     }
     monkeypatch.setattr(cli.Session, "fix", lambda self, include: answer)
@@ -1033,3 +1041,41 @@ def test_fix_names_the_pages_where_the_words_still_stand(tmp_path, capsys):
     assert "page 2: 'Eleanor Whitcombe'" in printed
     assert "found them only where they are uncovered" in printed
     assert "found none left" not in printed
+
+
+def test_fix_says_where_the_same_picture_is_shown_again(tmp_path, capsys):
+    source = tmp_path / "scan.pdf"
+    source.write_bytes(pages(PAINT + HIDDEN, PAINT))
+    assert main(["fix", str(source)]) == EXIT_UNCERTAIN
+    printed = capsys.readouterr().out
+    assert "THE SAME PICTURE IS SHOWN AGAIN" in printed and "  page 2\n" in printed
+    assert "found them only in the places named below" in printed
+    assert "found none left" not in printed
+
+
+def test_fix_does_not_say_none_left_beside_an_undecided_place(tmp_path, capsys):
+    source = tmp_path / "cut.pdf"
+    source.write_bytes(
+        raw(
+            "BT /helv 12 Tf 50 240 Td (Mary Jones) Tj ET 0 g 40 235 200 16 re f "
+            "q 0 0 1 1 re W n BT /helv 12 Tf 50 100 Td (Mary Jones) Tj ET Q"
+        )
+    )
+    assert main(["fix", str(source)]) == EXIT_UNCERTAIN
+    printed = capsys.readouterr().out
+    assert "found none left" not in printed
+    assert "found them only in the places named below" in printed
+
+
+def test_ordinary_words_that_stay_are_no_reason_for_doubt(tmp_path, capsys):
+    source = tmp_path / "letter.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 100), "the case of Eleanor Whitcombe")
+    page.draw_rect(pymupdf.Rect(45, 86, 300, 104), color=None, fill=(0, 0, 0))
+    page.insert_text((50, 200), "This is the case.")
+    source.write_bytes(doc.tobytes())
+    assert main(["fix", str(source)]) == EXIT_CLEAN
+    printed = capsys.readouterr().out
+    assert "found none left" not in printed
+    assert "found them only where they are uncovered" in printed
