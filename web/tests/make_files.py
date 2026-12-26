@@ -194,7 +194,9 @@ def _scan_with_box(shown_again: bool) -> bytes:
     page = doc.new_page()
     scan = page.insert_image(page.rect, stream=picture)
     page.insert_text((132, 168), NAME, fontsize=12, render_mode=3)
-    page.draw_rect(paper[0].search_for(NAME)[0] + (-1, -1, 1, 1), color=None, fill=BLACK)
+    page.draw_rect(
+        paper[0].search_for(NAME)[0] + (-1, -1, 1, 1), color=None, fill=BLACK
+    )
     second = doc.new_page()
     second.insert_text((72, 90), "Second page", fontsize=12)
     second.insert_image(pymupdf.Rect(72, 200, 372, 624), xref=scan)
