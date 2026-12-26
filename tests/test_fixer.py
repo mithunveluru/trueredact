@@ -19,7 +19,7 @@ from fixtures import generate_fixtures as fx
 from fixtures.timing import assert_growth
 from test_real_producers import REAL
 
-from trueredact.core import fixer
+from trueredact.core import fixer, leftovers
 from trueredact.core.content import rewrite_properties, stream_readings
 from trueredact.core.extractor import Glyph, painted_glyphs
 from trueredact.core.words import found_in, is_nameless, secrets_in
@@ -1918,3 +1918,69 @@ def test_a_file_number_that_spells_the_name_by_chance_is_drawn_again(monkeypatch
     _, answer = fix(data)
     assert answer["ok"], answer["reason"]
     assert len(saved) >= 2
+
+
+UNLUCKY = "617B5AC2A7C39406191FC3882236C29C"
+"""Read as UTF-8 this is "a{Z", a sign, "\u00d4", controls, "\u00c8". A CI run drew it."""
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (UNLUCKY, "AB9A52DC507045BC9371541936F84292"),
+        ("AB9A52DC507045BC9371541936F84292", UNLUCKY),
+        (b"file of zoe smith".hex(), b"file of zoe smith".hex()),
+    ],
+)
+@pytest.mark.parametrize("locked", ["", "aes"])
+def test_the_old_file_number_does_not_stop_a_good_copy(first, second, locked):
+    doc = pymupdf.open("pdf", boxed_html("<p>Dear Zoe\u0301 Smith</p>", 1))
+    how = {"encryption": pymupdf.PDF_ENCRYPT_AES_256, "owner_pw": "x"} if locked else {}
+    data = doc.tobytes(**how)
+    at = data.rindex(b"/ID")
+    texts = [
+        end for kind, _, end in fixer.tokens(data[at:]) if kind in ("string", "hex")
+    ]
+    new = data[:at] + f"/ID[<{first}><{second}>".encode() + data[at + texts[1] :]
+    assert new != data and len(pymupdf.open("pdf", new)) == 1
+    _, answer = fix(new)
+    assert answer["ok"], answer["reason"]
+    end = answer["data"][-600:].lower()
+    assert UNLUCKY.lower().encode() not in end and b"zoe".hex().encode() not in end
+    assert pymupdf.open("pdf", answer["data"]).is_encrypted is False
+
+
+def test_random_values_with_the_name_by_chance_do_not_stop_a_good_copy():
+    """A signature is thousands of random bytes, a checksum is sixteen."""
+    doc = pymupdf.open("pdf", boxed_html("<p>Dear Zoe\u0301 Smith</p>", 1))
+    holder, other = doc.get_new_xref(), doc.get_new_xref()
+    number, good = UNLUCKY + "00" * 40, "AB9A52DC507045BC9371541936F84292"
+    doc.update_object(
+        holder,
+        f"<</Contents<{number}>/Params<</CheckSum<{UNLUCKY}>/Kept(Weather)>>"
+        f"/Other<{good}>>>",
+    )
+    doc.update_object(other, f"[/Indexed/DeviceGray 15<{UNLUCKY}>]")
+    doc.xref_set_key(doc.pdf_catalog(), "More", f"[{holder} 0 R {other} 0 R]")
+    _, answer = fix(doc.tobytes())
+    assert answer["ok"], answer["reason"]
+    new = pymupdf.open("pdf", answer["data"])
+    said = " ".join(new.xref_object(x) for x in range(1, new.xref_length()))
+    held = said.upper().replace(" ", "")
+    assert "WEATHER" in held and good in held
+    assert held.count(UNLUCKY) <= 1, "only the colours keep it"
+
+
+@pytest.mark.parametrize("name", ["OE", "Perms"])
+def test_the_keys_of_an_encrypted_copy_are_no_text(monkeypatch, name):
+    """They are random and stand at the end of the new file."""
+    doc = pymupdf.open("pdf", raw("BT /helv 12 Tf 50 240 Td (Weather) Tj ET"))
+    secrets = secrets_in("Zoe\u0301")
+    for number, found in ((UNLUCKY, False), (b"file of zoe smith".hex()[:32], True)):
+        end = f"<</Root 1 0 R/Encrypt<</Filter/Standard/{name}<{number}>>>>>".encode()
+        monkeypatch.setattr(
+            leftovers,
+            "_described",
+            lambda doc, xref, end=end: end if xref < 0 else b"null",
+        )
+        assert bool(leftovers.left_in(doc, secrets)) == found

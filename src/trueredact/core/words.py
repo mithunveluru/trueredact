@@ -67,6 +67,28 @@ _GAPS = frozenset(map(chr, _DROPPED))
 _ANY_GAP = re.compile("[" + re.escape("".join(_GAPS)) + "]+")
 _NAMELESS = re.compile("[\ue000-\uf8ff]")
 
+_STROKES = {
+    "\u00f8": "o",
+    "\u0142": "l",
+    "\u0111": "d",
+    "\u00f0": "d",
+    "\u0127": "h",
+    "\u0131": "i",
+    "\u0167": "t",
+    "\u014b": "n",
+    "\u00e6": "ae",
+    "\u0153": "oe",
+    "\u00fe": "th",
+}
+"""Letters Unicode does not take apart, as they are typed without the right keyboard:
+S\u00f8rensen and Sorensen, \u0141ukasz and Lukasz."""
+_STROKE = re.compile("[" + "".join(_STROKES) + "]")
+
+_SPELLED = str.maketrans(
+    {"\u00e4": "ae", "\u00f6": "oe", "\u00fc": "ue", "\u00f8": "oe", "\u00e5": "aa"}
+)
+"""The other way to type them: Mueller for M\u00fcller."""
+
 _ESCAPE = re.compile(
     r"&(?:amp;)*(?:#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z][a-z0-9]{1,30});"
     r"|(?:%(?:25)*[0-9a-f]{2})+|(?:%(?:25)*u[0-9a-f]{4})+|(?:#[0-9a-f]{2})+"
@@ -83,10 +105,10 @@ _MAY_ESCAPE = re.compile(r"[&%#\\=]|[Xx][Nn]--|[Bb][Aa][Ss][Ee]64,")
 _CONTROL = re.compile(r"[\x00-\x08\x0e-\x1b]")
 _TAG = re.compile(r"<[^<>]*>")
 _IN_TAG = re.compile(r"([\w.-]+(?::[\w.-]+)?)(?:\s*=\s*(\"[^\"]*\"|'[^']*'))?")
-_ELEMENT = re.compile(r"<([\w.-]+(?::[\w.-]+)?)[^<>]*>([^<>]*)")
+_ELEMENT = re.compile(r"<([\w.-]++(?::[\w.-]++)?+)[^<>]*+>([^<>]*+)")
 _SCRIPT = re.compile(r"\bvar\s|\bfunction\b|\bthis\.|\bapp\.|\bevent\.")
 _CODES = re.compile(r"<[0-9A-Fa-f\s]*>")
-_SEPARATOR = re.compile(r"(?<=\d)[.,:/()]+(?=[\s.,:/()-]*\d)")
+_SEPARATOR = re.compile(r"(?<=\d)[.,:/()]++(?=[\s.,:/()-]*+\d)")
 """A sign between two digits. $48,500 is 48500 elsewhere, and 12/03/1985 is 12.03.1985."""
 
 
@@ -96,7 +118,8 @@ def _plain(text: str) -> str:
     if folded.isascii():
         return folded.translate(_FOLD)
     # The same as `translate`, which is slow for anything but ASCII
-    return _NAMELESS.sub(UNKNOWN, _ANY_GAP.sub("", folded))
+    folded = _STROKE.sub(lambda m: _STROKES[m[0]], _ANY_GAP.sub("", folded))
+    return _NAMELESS.sub(UNKNOWN, folded)
 
 
 def _is_letter(char: str) -> bool:
@@ -125,22 +148,138 @@ class Secret:
 
 
 def secrets_in(text: str) -> list[Secret]:
-    """The whole text and each of its words. Very short ones are left out, because
-    they would match everywhere."""
+    """The whole text, each of its words, and what somebody would write instead. Very
+    short ones are left out, because they would match everywhere."""
     text = text.translate(_PRIVATE)
     words = _words(text)
     found = dict.fromkeys(words)
     whole = text.strip("".join({c for c in text if not _is_letter(c)}))
     pieces = [(whole, len(words) < 2 and len(whole.split()) < 2)]
     pieces += [(word, True) for word in found]
+    pieces += [(part, True) for word in found for part in _around_apostrophes(word)]
+    pieces += [(name, False) for name in _COMPOUND.findall(text)]
     secrets: dict[str, Secret] = {}
     for piece, single in pieces:
-        letters = _plain(piece)
-        if _weight(piece) >= _MIN_WEIGHT and letters:
-            secrets.setdefault(letters, Secret(letters, single))
+        for way in dict.fromkeys((piece, _spelled_ways(piece))):
+            letters = _plain(way)
+            if _weight(way) >= _MIN_WEIGHT and letters:
+                secrets.setdefault(letters, Secret(letters, single))
         for number in _numbers(piece):
             secrets.setdefault(number, Secret(number, True))
+    for number in (*_number_groups(words), *_national(text)):
+        secrets.setdefault(number, Secret(number, True))
     return list(secrets.values())
+
+
+_COMPOUND = re.compile(rf"(?<!\w)\w++(?:[{re.escape(_HYPHENS)}]\w++)++")
+"""Jean-Luc is jeanluc in the name of a file."""
+_APOSTROPHE = re.compile(f"[{_APOSTROPHES}]")
+
+
+def _around_apostrophes(word: str) -> list[str]:
+    """The name in Anna's, d'Arcy, L'Or\u00e9al and O'Brien's, without what is added to it.
+    That is the longest part, and every other one that begins with a capital."""
+    parts = [part for part in _APOSTROPHE.split(word) if part]
+    if len(parts) == 1 and word[0] == parts[0][0] and parts[0][-1] in "sS":
+        return [parts[0][:-1]] if word != parts[0] else []  # the Smiths' house
+    if len(parts) < 2 or (parts[-1] in "tT" and parts[-2][-1] in "nN"):
+        return []  # Don is not in don't
+    longest = max(parts, key=len)
+    names = [] if word.isupper() else [p for p in parts if p[0].isupper()]
+    if len(parts) > 2:
+        names.append("".join(parts[:-1]))  # O'Brien in O'Brien's
+    return list(dict.fromkeys([longest, *names]))
+
+
+def _spelled_ways(piece: str) -> str:
+    return unicodedata.normalize("NFC", piece).casefold().translate(_SPELLED)
+
+
+_MIN_JOINED = 7
+"""Digits from which a number is one of a kind, so it can be looked for in parts."""
+_MANY_GROUPS = 8
+
+
+def _number_groups(words: list[str]) -> Iterator[str]:
+    """Numbers written in groups, such as an IBAN, without the gaps between them. What
+    stands beside one may be a number too, so parts of a short row are taken as well."""
+    row: list[str] = []
+    for word in [*words, ""]:
+        if _has_digit(word):
+            row.append("".join(c for c in _plain(word) if c.isalnum()))
+            continue
+        few = len(row) <= _MANY_GROUPS
+        for first in range(len(row) if few else 1):
+            for last in range(first + 2 if few else len(row), len(row) + 1):
+                number = "".join(row[first:last])
+                if sum(map(str.isdigit, number)) >= _MIN_JOINED:
+                    yield number
+        row = []
+
+
+_PHONE = re.compile(r"(?<![\w+])(?:\+|00?(?=\d))([\d\s()./-]{6,24})")
+
+
+def _national(text: str) -> Iterator[str]:
+    """A phone number as it is written inside its country, with and without the 0. And
+    without that 0, as it follows the number of the country."""
+    for match in _PHONE.finditer(text):
+        groups = re.findall(r"\d+", match[1].replace("(0)", " "))
+        digits = "".join(groups)
+        if match[0][:2] != "00" and match[0][0] == "0":
+            rests = [digits]
+        elif groups and len(groups[0]) <= 3:
+            rests = [digits, digits[len(groups[0]) :]]
+        else:
+            rests = [digits, *(digits[size:] for size in (1, 2, 3))]
+        for rest in rests:
+            if len(rest) >= _MIN_JOINED:
+                yield _plain(rest)
+                yield "0" + _plain(rest)
+
+
+_LINE_END = re.compile(rf"[{re.escape(_HYPHENS)}\u00ad]\s*$")
+_LINES_AHEAD = 3
+
+
+def over_lines(
+    lines: list[str], after: list[str], shown: Iterable[str]
+) -> Iterator[str]:
+    """Words that begin on one line and end on another. `lines` are hidden and in
+    reading order. The other half can be in the next few hidden ones, called `after`,
+    because boxes can stand in columns. Or a reader can see it in one of the lines
+    `shown` on the page, where nobody knows which one comes next."""
+    starts = [_first_word(line) for line in (*lines, *after)]
+    cut = [(n, _last_word(line)) for n, line in enumerate(lines) if _is_cut(line)]
+    for number, word in cut:
+        ahead = starts[number + 1 : number + 1 + _LINES_AHEAD]
+        yield from (word + start for start in ahead if start)
+    ends, begins = [], []
+    for line in shown:
+        if _is_cut(line):
+            ends.append(_last_word(line))
+        if cut and (start := _first_word(line)).islower():
+            begins.append(start)
+    yield from (word + start for _, word in cut for start in dict.fromkeys(begins))
+    for start in starts[: len(lines)]:
+        if start.islower():
+            yield from (end + start for end in ends if end)
+
+
+def _is_cut(line: str) -> bool:
+    return _LINE_END.search(line[-10:]) is not None
+
+
+def _has_digit(word: str) -> bool:
+    return any(char.isdigit() for char in word)
+
+
+def _first_word(line: str) -> str:
+    return next(iter(_words(line[:200])), "")
+
+
+def _last_word(line: str) -> str:
+    return next(reversed(_words(line[-200:])), "")
 
 
 def _numbers(piece: str) -> list[str]:
@@ -545,6 +684,25 @@ def found_in(
     secrets = list(secrets)
     found = {secret for secret, _, _ in matches(secrets, texts, whole_words)}
     return [secret for secret in secrets if secret in found]
+
+
+_ADDRESS = re.compile(r"@|://|^www\.", re.IGNORECASE)
+_LONGEST_ADDRESS = 200
+
+
+def address_around(text: str, start: int, end: int) -> str:
+    """The mail or web address that this place of a text is in, or nothing."""
+    first = max(start - _LONGEST_ADDRESS, 0)
+    before = re.split(r"\s", text[first:start])[-1]
+    after = re.split(r"\s", text[end : end + _LONGEST_ADDRESS], maxsplit=1)[0]
+    found = f"{before}{text[start:end]}{after}".strip("()<>[]{}\"',;:.")
+    return "" if re.search(r"\s", found) or not _ADDRESS.search(found) else found
+
+
+def words_beside_addresses(text: str) -> Iterator[str]:
+    for part in text.split():
+        if not _ADDRESS.search(part):
+            yield from re.findall(r"[^\W\d_]+", part)
 
 
 def hide(secrets: Iterable[Secret], text: str, blocks: str = BLOCKS) -> str | None:

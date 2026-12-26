@@ -28,7 +28,7 @@ _WALL = " \u0298 "
 _CODES = (
     *("utf-8", "cp1252", "cp1250", "iso8859-2", "cp1251", "koi8-r", "cp1253"),
     *("cp1254", "cp1255", "cp1256", "cp1257", "cp1258", "cp874", "cp932", "euc_jp"),
-    *("gbk", "big5", "euc_kr"),
+    *("gbk", "big5", "euc_kr", "mac_roman"),
 )
 _PDF_EXTRA = bytes(range(0x18, 0x20)) + bytes(range(0x80, 0xA1))
 _PDF_LETTERS = "˘ˇˆ˙˝˛˚˜•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\ufffd€"
@@ -40,7 +40,7 @@ _VALUE = re.compile(
     re.DOTALL,
 )
 _PALETTE = re.compile(
-    rb"/Indexed\s*(?:/\w+|\[[^\[\]]*\]|\d+ \d+ R)\s*\d+\s*"
+    rb"/Indexed\s*(?:/\w++|\[[^\[\]]*\]|\d+ \d+ R)\s*\d++\s*"
     rb"(?:\((?:[^\\()]|\\.)*\)|<[0-9A-Fa-f\s]*>)",
     re.DOTALL,
 )
@@ -78,6 +78,15 @@ _LOOSE = re.compile(
     "[\u0300-\u036f\u0591-\u05bd\u0610-\u061a\u0640\u064b-\u065f\u0670]"
 )
 _SIGNS = re.compile(r"[\W_]+")
+_AS_TYPED = dict(
+    zip(
+        "øłđðħıŧŋæœþ",
+        ("o", "l", "d", "d", "h", "i", "t", "n", "ae", "oe", "th"),
+        strict=True,
+    )
+)
+_TYPED = re.compile("[øłđðħıŧŋæœþ]")
+"""Letters with a stroke and the like, as they are typed without them."""
 _CAMEL = re.compile(
     r"(?<=[a-z\u00df-\u00f6\u00f8-\u00ff])(?=[A-Z\u00c0-\u00d6\u00d8-\u00de])"
 )
@@ -117,11 +126,14 @@ def left_in(doc: pymupdf.Document, secrets: Iterable[Secret]) -> list[Found]:
     return list(search.found.items())
 
 
-def holds(data: bytes, secrets: Iterable[Secret]) -> bool:
-    """Whether one text on its own has one of the words in it."""
+def holding(values: list[bytes], secrets: list[Secret]) -> list[bytes]:
+    """Those of the values that have one of the words in them, each read on its own."""
     search = _Search(secrets)
-    search.look("", list(_ways(data)), "value")
-    return bool(search.found)
+    search.look("", [way for value in values for way in _ways(value)], "value")
+    if not search.found or len(values) < 2:
+        return values if search.found else []
+    middle = len(values) // 2
+    return holding(values[:middle], secrets) + holding(values[middle:], secrets)
 
 
 # ------------------------------------------------------------------ what there is
@@ -138,6 +150,8 @@ def _everything(doc: pymupdf.Document) -> Iterator[tuple[str, list[str], str]]:
     key = re.search(rb"/Encrypt (\d+) 0 R", objects[-1])
     if key:
         objects.pop(int(key[1]), None)  # The keys of the file, 32 random bytes each
+    elif b"/Encrypt" in objects[-1]:
+        objects[-1] = _KEYS.sub(_without_key, objects[-1])
     numbers_only: set[int] = set()
     letters: set[int] = set()
     lists: set[int] = set()
@@ -164,6 +178,14 @@ def _everything(doc: pymupdf.Document) -> Iterator[tuple[str, list[str], str]]:
             yield from _drawing(place, data)
         else:
             yield place, list(_ways(data)), "raw"
+
+
+_KEYS = re.compile(rb"/(?:O|U|OE|UE|Perms) ?<([0-9A-Fa-f]{32,96})>")
+
+
+def _without_key(match: re.Match[bytes]) -> bytes:
+    """Random bytes spell short names by chance. A key that is plain text is no key."""
+    return match[0] if bytes.fromhex(match[1].decode()).isascii() else b""
 
 
 def _described(doc: pymupdf.Document, xref: int) -> bytes:
@@ -338,7 +360,8 @@ def _simple(text: str) -> str:
     """Small letters without accents. Where a word may begin inside another one, as in
     JohnSmith or scan12, there is a space."""
     text = _LOOSE.sub("", unicodedata.normalize("NFKD", _CAMEL.sub(" ", text)))
-    return _LOOSE.sub("", unicodedata.normalize("NFKD", text.casefold()))
+    text = _LOOSE.sub("", unicodedata.normalize("NFKD", text.casefold()))
+    return text if text.isascii() else _TYPED.sub(lambda m: _AS_TYPED[m[0]], text)
 
 
 class _Search:
@@ -367,8 +390,7 @@ class _Search:
         if not texts:
             return
         joined = _WALL.join(texts)
-        self._look(place, joined, texts, kind)
-        for other in _uncoded(joined):
+        for other in dict.fromkeys((joined, *_uncoded(joined))):
             self._look(place, other, texts, kind)
         for hidden in (_WALL.join(_from_base64(joined)),):
             self._look(place, hidden, texts, "base64")
@@ -433,14 +455,15 @@ def _is_own(name: str, kind: str) -> bool:
 
 def _people_only(text: str) -> str:
     """A whole stream without the words of its own format."""
-    for part in text.split(_WALL):
+    parts = text.split(_WALL)
+    for number, part in enumerate(parts):
         if "begincmap" in part:
-            text = text.replace(part, _table_words(part))
+            parts[number] = _table_words(part)
         elif part[:200].lstrip("\ufeff \t\r\n")[:1] == "<":
-            text = text.replace(part, _markup_words(part))
+            parts[number] = _markup_words(part)
         elif re.search(r"\bvar\s|\bfunction\b|\bthis\.|\bapp\.|\bevent\.", part):
-            text = text.replace(part, exempt.COMMANDS.sub(" ", part))
-    return text
+            parts[number] = exempt.COMMANDS.sub(" ", part)
+    return _WALL.join(parts)
 
 
 def _table_words(text: str) -> str:
@@ -467,7 +490,7 @@ def _markup_words(text: str) -> str:
         return f"{'' if exempt.is_known_tag(name) else name} = '{value}'"
 
     text = re.sub(
-        r"(<([\w.:-]+)[^<>]*>)([^<>]*)",
+        r"(<([\w.:-]++)[^<>]*+>)([^<>]*+)",
         lambda m: (
             m[1] if _is_date(m[2]) and exempt.XML_DATE.fullmatch(m[3]) else m[1] + m[3]
         ),

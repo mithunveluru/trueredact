@@ -306,7 +306,7 @@ _PDF_BYTES = {ord(letter): byte for byte, letter in _PDF_LETTERS.items()}
 _OLD_CODES = (
     *("cp1252", "cp1250", "iso8859-2", "cp1251", "koi8-r", "cp1253", "cp1254"),
     *("cp1255", "cp1256", "cp1257", "cp1258", "cp874", "cp932", "euc_jp", "gbk"),
-    *("big5", "euc_kr"),
+    *("big5", "euc_kr", "mac_roman"),
 )
 """Programs wrote texts and addresses as their own computer did, and no mark says so."""
 

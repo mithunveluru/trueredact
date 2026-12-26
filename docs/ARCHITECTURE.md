@@ -27,6 +27,7 @@ The website and the window are the same web app. They differ only in where the e
 | `detector.py` | Decides what is hidden. Never opens a PDF, so rules can be tested with plain data. |
 | `fixer.py`, `content.py` | Write the fixed copy and compare it with the original. |
 | `words.py` | Finds removed words again, however they are written. |
+| `pictures.py` | Takes old versions of a blanked picture out of the file, and checks what is still painted. |
 | `leftovers.py` | Searches the new file for removed words a second time, in its own way. |
 | `exempt.py` | The short list of what this search leaves alone, with a reason for each. |
 | `attachments.py` | Says whether the file carries other files. Never opens them. |

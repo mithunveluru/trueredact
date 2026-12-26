@@ -160,6 +160,8 @@ class Session:
             "reason": copy.reason,
             "reason_code": copy.reason_code,
             "elsewhere": copy.elsewhere,
+            "pictures": copy.pictures,
+            "left": copy.left,
         }
 
     def _read_other_pages(self, work: Progress) -> None:
