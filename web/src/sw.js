@@ -26,14 +26,17 @@ self.addEventListener('activate', (event) => {
   )
 })
 
+// Only from our own cache. Other sites on the same address, as on GitHub Pages, have theirs.
+const saved = (request) => caches.open(CACHE).then((cache) => cache.match(request))
+
 // The page comes from the network when there is one, so a new release shows at once.
 // Everything else has its version in its name, so a saved copy is always the right one.
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET' || new URL(request.url).origin !== location.origin) return
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => caches.match('./', { ignoreSearch: true })))
+    event.respondWith(fetch(request).catch(() => saved('./')))
     return
   }
-  event.respondWith(caches.match(request).then((saved) => saved ?? fetch(request)))
+  event.respondWith(saved(request).then((found) => found ?? fetch(request)))
 })
