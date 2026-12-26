@@ -28,6 +28,8 @@ These get the answer "could not check", because the file does not settle the que
   under it is reported as a leak. Where it is full of details, such as a logo or a grainy
   photo, TrueRedact cannot tell a cover from an ordinary scan with recognised text under it.
   Sometimes only part of a name is reported and the rest is left for you to look at.
+  A scan with only a few recognised words is often undecided too, even if nothing is
+  covered, because there are too few words to compare.
 - **Letters that are only half covered**, or crossed by lines so thin that programs draw
   them differently. In our last test, 3 of 20 files with half covered letters were called a
   leak instead.
