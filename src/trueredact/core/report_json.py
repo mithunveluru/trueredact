@@ -6,7 +6,6 @@ silently change the on-disk format that other people's scripts parse.
 """
 
 import json
-from pathlib import Path
 
 from .models import Finding, ScanReport, Verdict
 
@@ -57,8 +56,6 @@ def dumps(report: ScanReport) -> str:
     return json.dumps(to_dict(report), indent=2, ensure_ascii=False) + "\n"
 
 
-def write(report: ScanReport, path: str | Path) -> None:
-    # Built and encoded first, so a failure cannot leave an empty file behind.
+def to_bytes(report: ScanReport) -> bytes:
     # Broken characters from a damaged file or an odd file name become "?"
-    content = dumps(report).encode("utf-8", "replace")
-    Path(path).write_bytes(content)
+    return dumps(report).encode("utf-8", "replace")

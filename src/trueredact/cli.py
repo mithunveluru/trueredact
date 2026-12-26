@@ -9,11 +9,15 @@ import errno
 import io
 import os
 import re
+import secrets
 import shlex
+import signal
 import stat
 import sys
+import threading
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,7 +25,7 @@ import pymupdf
 
 from .core import report_html, report_json
 from .core.detector import detect_document
-from .core.extractor import extract_document
+from .core.extractor import extract_document, page_images
 from .core.loader import DEFAULT_MAX_FILE_SIZE_MB, DEFAULT_MAX_PAGES, LoadError, load
 from .core.models import Finding, ScanReport, Verdict
 from .session import EngineError, Session
@@ -40,8 +44,13 @@ EXIT_STOPPED = 130
 """Stopped with Ctrl+C, the number shells use for it."""
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        super().error(_one_line(message))  # it repeats what was typed
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="trueredact",
         description="Detect text left extractable underneath 'redaction' shapes in a PDF.",
         epilog=(
@@ -59,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--json", metavar="PATH", help="write a JSON report to PATH")
     scan.add_argument(
         "--html", metavar="PATH", help="write a self-contained HTML report to PATH"
+    )
+    scan.add_argument(
+        "--force",
+        action="store_true",
+        help="let --json and --html replace a report that is already there",
     )
     scan.add_argument(
         "--max-pages",
@@ -135,6 +149,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Control characters could clear or recolour the terminal. The others turn the direction
+# of the text around them, so that "gpj.exe" reads "exe.jpg".
+_STEERING = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
+)
+
+
+def _escaped(text: str) -> str:
+    return _STEERING.sub(lambda m: ascii(m[0])[1:-1], text)
+
+
+def _one_line(text: object) -> str:
+    """For names and other text from outside, which must not look like a line of ours."""
+    return _escaped(str(text)).replace("\n", "\\n").replace("\t", "\\t")
+
+
 def build_report(doc: pymupdf.Document, file_path: str) -> ScanReport:
     """Extract and detect over an already-opened document."""
     return ScanReport(
@@ -151,7 +181,7 @@ def _render_finding(finding: Finding) -> list[str]:
         Verdict.UNCERTAIN: "?",
         Verdict.CLEAN: "ok",
     }[finding.verdict]
-    lines = [f"{label:<4}  page {finding.page_number}: {finding.reason}"]
+    lines = [f"{label:<4}  page {finding.page_number}: {_one_line(finding.reason)}"]
     if finding.recovered_text:
         # Only say hidden where that was established
         caption = (
@@ -170,12 +200,38 @@ def _pages(findings: Sequence[Finding]) -> str:
     return ", ".join(str(page) for page in sorted({f.page_number for f in findings}))
 
 
-def render_summary(report: ScanReport, *, verbose: bool) -> str:
+def _not_checked(doc: pymupdf.Document) -> list[str]:
+    """The same codes as Session.result, which the fixed copy and the window use."""
+
+    def has_picture(index: int) -> bool:
+        try:
+            return bool(page_images(doc.load_page(index)))
+        except Exception:  # noqa: BLE001 - the page is already reported as unreadable
+            return False
+
+    codes = []
+    if any(has_picture(index) for index in range(doc.page_count)):
+        codes.append("pictures")
+    if doc.embfile_count():
+        codes.append("attachments")
+    details = dict(doc.metadata or {})
+    if any(v for k, v in details.items() if k not in ("format", "encryption")):
+        codes.append("properties")
+    return [*codes, "uncovered_names"]
+
+
+def _still_check(codes: Sequence[str]) -> str:
+    return f"Still check yourself: {', '.join(_NOT_CHECKED[code] for code in codes)}."
+
+
+def render_summary(
+    report: ScanReport, not_checked: Sequence[str], *, verbose: bool
+) -> str:
     leaks = report.of_verdict(Verdict.FAKE_REDACTION)
     unsure = report.of_verdict(Verdict.UNCERTAIN)
     clean = report.of_verdict(Verdict.CLEAN)
 
-    lines = [f"scanned {report.file_path} ({report.page_count} page(s))", ""]
+    lines = [f"scanned {_one_line(report.file_path)} ({report.page_count} page(s))", ""]
     shown = report.findings if verbose else leaks + unsure
     for finding in shown:
         lines.extend(_render_finding(finding))
@@ -197,11 +253,8 @@ def render_summary(report: ScanReport, *, verbose: bool) -> str:
             "Look at them yourself."
         )
     lines.append(f"{len(clean)} page(s) clean")
+    lines.append(_still_check(not_checked))
     return "\n".join(lines)
-
-
-# Text from a file or its name could otherwise clear or recolour the terminal
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _say(text: str = "", *, error: bool = False) -> None:
@@ -212,7 +265,7 @@ def _say(text: str = "", *, error: bool = False) -> None:
         return
     try:
         if text:
-            print(_CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", text), file=stream)
+            print(_escaped(text), file=stream)
         stream.flush()
     except OSError as exc:
         # Python flushes again on exit, so the broken stream needs a working target
@@ -221,6 +274,11 @@ def _say(text: str = "", *, error: bool = False) -> None:
         os.close(devnull)
         if not error and not isinstance(exc, BrokenPipeError):
             _say(f"error: could not print the result: {exc.strerror}", error=True)
+
+
+def _fail(text: object) -> int:
+    _say(f"error: {_one_line(text)}", error=True)
+    return EXIT_ERROR
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -232,7 +290,8 @@ def _same_file(a: str, b: str) -> bool:
 
 def _output_conflict(args: argparse.Namespace) -> str | None:
     """Why the report paths would destroy something, or None."""
-    for flag, path in (("--json", args.json), ("--html", args.html)):
+    reports = (("--json", args.json), ("--html", args.html))
+    for flag, path in reports:
         if path is not None and _same_file(path, args.pdf):
             return f"{flag} {path} would overwrite the file being scanned, use another name"
     if (
@@ -241,21 +300,66 @@ def _output_conflict(args: argparse.Namespace) -> str | None:
         and _same_file(args.json, args.html)
     ):
         return "--json and --html point at the same file, use two names"
+    for flag, path in reports:
+        if path is None:
+            continue
+        if os.path.lexists(path) and not args.force:
+            return (
+                f"{flag} {path} already exists and was not changed. "
+                "Use another name, or --force to replace it"
+            )
+        if os.path.exists(path) and not os.path.isfile(path):
+            return f"{flag} {path} is not a normal file, use another name"
     return None
 
 
-def _write_report(label: str, write: Callable[[], None], path: str) -> list[str]:
+_unfinished: set[Path] = set()
+"""Files that are being written, for Ctrl+C to clean up."""
+
+
+def _write_new(data: bytes, target: Path, original: str, *, replace: bool) -> None:
+    """Create `target`, as closed to other users as the original, whose text it may
+    hold. Leaves nothing behind on failure. Never follows a link: with `replace` a new
+    file takes the place of the link."""
+    mode = stat.S_IMODE(os.stat(original).st_mode) & 0o666 | 0o200
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    path = target
+    if replace:
+        path = target.with_name(f".trueredact-{secrets.token_hex(8)}.tmp")
+    fd = os.open(path, flags, mode)
+    _unfinished.add(path)
+    try:
+        try:
+            rest = memoryview(data)
+            while rest:
+                rest = rest[os.write(fd, rest) :]
+        finally:
+            os.close(fd)
+        if replace:
+            path.replace(target)
+    except BaseException:
+        path.unlink()
+        raise
+    finally:
+        _unfinished.discard(path)
+
+
+def _write_report(
+    label: str, build: Callable[[], bytes], path: str, args: argparse.Namespace
+) -> list[str]:
     """Write one report. Returns the label if it failed, so the caller can react.
 
     Reported rather than raised: the verdict has already been printed by the time
     this runs, and losing it to a broken output path would be the worse failure.
     """
     try:
-        write()
+        if not path:
+            raise ValueError("no file name was given")
+        _write_new(build(), Path(path), args.pdf, replace=args.force)
     except Exception as exc:  # noqa: BLE001 - the verdict must survive any writer
-        _say(f"error: could not write the {label} report: {exc}", error=True)
+        _fail(f"could not write the {label} report: {exc}")
         return [label]
-    _say(f"wrote {label} report to {Path(path)}")
+    _say(f"wrote {label} report to {_one_line(Path(path))}")
     return []
 
 
@@ -313,19 +417,17 @@ def _run_scan(args: argparse.Namespace) -> int:
                 max_file_size_mb=args.max_file_size_mb,
             )
         except LoadError as exc:
-            _say(f"error: {exc}", error=True)
-            return EXIT_ERROR
+            return _fail(exc)
         except (OSError, ValueError) as exc:
-            _say(f"error: cannot read {args.pdf}: {exc}", error=True)
-            return EXIT_ERROR
+            return _fail(f"cannot read {args.pdf}: {exc}")
 
         try:
             report = build_report(doc, str(args.pdf))
-            summary = render_summary(report, verbose=args.verbose)
+            summary = render_summary(report, _not_checked(doc), verbose=args.verbose)
         except Exception as exc:  # noqa: BLE001 - never show a raw traceback by default
             if args.verbose:
-                traceback.print_exc()
-            _say(f"error: unexpected {type(exc).__name__}: {exc}", error=True)
+                _say(traceback.format_exc(), error=True)
+            _fail(f"unexpected {type(exc).__name__}: {exc}")
             _say("re-run with -v for a full traceback", error=True)
             return EXIT_ERROR
 
@@ -336,11 +438,11 @@ def _run_scan(args: argparse.Namespace) -> int:
         unwritten = []
         if args.json is not None:
             unwritten += _write_report(
-                "JSON", lambda: report_json.write(report, args.json), args.json
+                "JSON", lambda: report_json.to_bytes(report), args.json, args
             )
         if args.html is not None:
             unwritten += _write_report(
-                "HTML", lambda: report_html.write(report, doc, args.html), args.html
+                "HTML", lambda: report_html.to_bytes(report, doc), args.html, args
             )
     finally:
         if doc is not None:
@@ -397,7 +499,7 @@ def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str
         if f["verdict"] == "uncertain" and f["id"] not in removed | manual
     ]
 
-    lines = [f"fixing {pdf} ({result['page_count']} page(s))", ""]
+    lines = [f"fixing {_one_line(pdf)} ({result['page_count']} page(s))", ""]
     if gone:
         lines += [f"removed from {len(gone)} place(s):", *_places(gone), ""]
     if gone or by_hand:
@@ -418,40 +520,21 @@ def render_fix(pdf: str, result: dict, answer: dict, target: Path | None) -> str
     if unsure:
         lines.append(f"not changed, could not be decided, {len(unsure)} place(s):")
         for finding, place in zip(unsure, _places(unsure), strict=True):
-            lines.append(f"{place}  [{finding['id']}] {finding['reason']}")
+            lines.append(f"{place}  [{finding['id']}] {_one_line(finding['reason'])}")
         lines.append("Look at them yourself.")
         options = "".join(f" --include {f['id']}" for f in unsure if f["fixable"])
         if options:
             lines.append(
-                f"To remove them too: trueredact fix {shlex.quote(pdf)}{options}"
+                f"To remove them too: trueredact fix {_one_line(shlex.quote(pdf))}{options}"
             )
         lines.append("")
     lines += [f"note: {_NOTES[code]}" for code in answer["notes"]]
-    skipped = ", ".join(_NOT_CHECKED[code] for code in result["not_checked"])
-    lines.append(f"Still check yourself: {skipped}.")
+    lines.append(_still_check(result["not_checked"]))
     if target is None:
         if not gone and not by_hand:
             lines.append("No hidden text was found that could be removed.")
         lines.append("So no copy was made.")
     return "\n".join(lines)
-
-
-def _write_copy(data: bytes, target: Path, original: str) -> None:
-    """Create `target`, never replace it, and leave nothing behind on failure."""
-    # As closed to other users as the original is
-    mode = stat.S_IMODE(os.stat(original).st_mode) & 0o666 | 0o200
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(target, flags, mode)
-    try:
-        try:
-            rest = memoryview(data)
-            while rest:
-                rest = rest[os.write(fd, rest) :]
-        finally:
-            os.close(fd)
-    except BaseException:
-        target.unlink()
-        raise
 
 
 def _run_fix(args: argparse.Namespace) -> int:
@@ -469,11 +552,9 @@ def _run_fix(args: argparse.Namespace) -> int:
             max_bytes=args.max_file_size_mb * 1024 * 1024,
         )
     except (LoadError, EngineError) as exc:
-        _say(f"error: {exc}", error=True)
-        return EXIT_ERROR
+        return _fail(exc)
     except (OSError, ValueError) as exc:
-        _say(f"error: cannot read {args.pdf}: {exc}", error=True)
-        return EXIT_ERROR
+        return _fail(f"cannot read {args.pdf}: {exc}")
 
     try:
         for page in range(1, session.info()["page_count"] + 1):
@@ -481,12 +562,10 @@ def _run_fix(args: argparse.Namespace) -> int:
         result = session.result()
         known = {f["id"] for f in result["findings"]}
         if unknown := [name for name in args.include if name not in known]:
-            _say(
-                f"error: there is no place called {', '.join(unknown)} in this file, "
-                "run fix without --include to see the names",
-                error=True,
+            return _fail(
+                f"there is no place called {', '.join(unknown)} in this file, "
+                "run fix without --include to see the names"
             )
-            return EXIT_ERROR
         answer = session.fix(args.include)
 
         target = None
@@ -497,8 +576,8 @@ def _run_fix(args: argparse.Namespace) -> int:
         summary = render_fix(args.pdf, result, answer, target)
     except Exception as exc:  # noqa: BLE001 - never show a raw traceback by default
         if args.verbose:
-            traceback.print_exc()
-        _say(f"error: unexpected {type(exc).__name__}: {exc}", error=True)
+            _say(traceback.format_exc(), error=True)
+            _fail(f"unexpected {type(exc).__name__}: {exc}")
         _say("re-run with -v for a full traceback", error=True)
         return EXIT_ERROR
     finally:
@@ -506,20 +585,17 @@ def _run_fix(args: argparse.Namespace) -> int:
 
     if target is not None:
         try:
-            _write_copy(answer["data"], target, args.pdf)
+            _write_new(answer["data"], target, args.pdf, replace=False)
         except FileExistsError:
-            _say(
-                f"error: {target} already exists and was not changed. "
-                "Move or rename it, then run this again",
-                error=True,
+            return _fail(
+                f"{target} already exists and was not changed. "
+                "Move or rename it, then run this again"
             )
-            return EXIT_ERROR
         except OSError as exc:
-            _say(f"error: could not write {target}: {exc.strerror}", error=True)
-            return EXIT_ERROR
+            return _fail(f"could not write {target}: {exc.strerror}")
     _say(summary)
     if target is not None:
-        _say(f"wrote {target}")
+        _say(f"wrote {_one_line(target)}")
         _say("The original file was not changed.")
 
     removed = set(answer["removed"])
@@ -527,6 +603,35 @@ def _run_fix(args: argparse.Namespace) -> int:
     if "leak" in left:
         return EXIT_LEAK
     return EXIT_UNCERTAIN if left else EXIT_CLEAN
+
+
+@contextmanager
+def _ends_on_ctrl_c() -> Iterator[None]:
+    """End the process from the signal handler itself. Raising KeyboardInterrupt is not
+    enough, because Python drops it inside a destructor or a callback, and the scan
+    then went on. Only a single long call into MuPDF can still delay it."""
+
+    def stop(*_) -> None:
+        for path in list(_unfinished):
+            path.unlink(missing_ok=True)
+        try:
+            os.write(2, b"stopped, the check was not finished\n")
+        finally:
+            os._exit(EXIT_STOPPED)
+
+    before = signal.getsignal(signal.SIGINT)
+    # Another handler, or none as under nohup, belongs to the caller
+    if (
+        before is not signal.default_int_handler
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+    signal.signal(signal.SIGINT, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -537,12 +642,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
 
-        # MuPDF font warnings are cosmetic; -v restores them
-        if not getattr(args, "verbose", False):
-            pymupdf.TOOLS.mupdf_display_warnings(False)
+        # MuPDF's own messages can quote the file, and what matters of them is in the
+        # result. -v restores them
+        verbose = getattr(args, "verbose", False)
+        pymupdf.TOOLS.mupdf_display_warnings(verbose)
+        pymupdf.TOOLS.mupdf_display_errors(verbose)
 
-        run = {"ui": _run_ui, "fix": _run_fix, "scan": _run_scan}[args.command]
-        return run(args)
+        if args.command == "ui":
+            return _run_ui(args)  # stops its server first
+        with _ends_on_ctrl_c():
+            return _run_fix(args) if args.command == "fix" else _run_scan(args)
     except KeyboardInterrupt:
         _say("stopped, the check was not finished", error=True)
         return EXIT_STOPPED

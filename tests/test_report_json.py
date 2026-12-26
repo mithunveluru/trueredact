@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from trueredact.core import report_json
 from trueredact.core.models import (
     CoveredSpan,
     Finding,
@@ -10,7 +9,7 @@ from trueredact.core.models import (
     ShapeObject,
     Verdict,
 )
-from trueredact.core.report_json import dumps, to_dict, write
+from trueredact.core.report_json import dumps, to_bytes, to_dict
 
 
 def leak_finding():
@@ -117,7 +116,7 @@ def test_non_ascii_recovered_text_survives_a_round_trip(tmp_path):
         page_number=1, verdict=Verdict.FAKE_REDACTION, reason="r", covered=(span,)
     )
     path = tmp_path / "out.json"
-    write(report([finding]), path)
+    path.write_bytes(to_bytes(report([finding])))
     loaded = json.loads(path.read_text(encoding="utf-8"))
     assert loaded["findings"][0]["covered_spans"][0]["text"] == "Ünïcode — 秘密"
 
@@ -127,20 +126,7 @@ def test_text_that_is_not_valid_unicode_still_gives_a_readable_report(tmp_path, 
     span = CoveredSpan(text, (0.0, 0.0, 1.0, 1.0), 1.0, 0, 0)
     finding = Finding(1, Verdict.FAKE_REDACTION, "r", covered=(span,))
     out = tmp_path / "r.json"
-    report_json.write(ScanReport("name\udcff.pdf", 1, (finding,), "now"), out)
+    out.write_bytes(to_bytes(ScanReport("name\udcff.pdf", 1, (finding,), "now")))
     loaded = json.loads(out.read_bytes().decode("utf-8"))
     assert "Jane" in loaded["findings"][0]["recovered_text"]
     assert loaded["has_leak"] is True
-
-
-def test_a_report_that_cannot_be_built_leaves_the_old_file_alone(tmp_path, monkeypatch):
-    out = tmp_path / "r.json"
-    out.write_text("old")
-
-    def fail(_report):
-        raise RuntimeError("no")
-
-    monkeypatch.setattr(report_json, "dumps", fail)
-    with pytest.raises(RuntimeError):
-        report_json.write(ScanReport("a.pdf", 1, (), "now"), out)
-    assert out.read_text() == "old"

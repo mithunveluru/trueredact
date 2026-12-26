@@ -4,6 +4,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 
 import pymupdf
@@ -374,6 +375,264 @@ def test_ctrl_c_during_a_scan_stops_quietly(leaky):
     assert child.returncode == EXIT_STOPPED
     assert b"Traceback" not in err
     assert b"stopped" in err and b"clean" not in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGINT for a child there")
+@pytest.mark.parametrize("command", ["scan", "fix"])
+def test_one_ctrl_c_is_enough_even_where_the_interrupt_gets_lost(leaky, command):
+    """Python drops an interrupt that arrives inside a destructor or a callback."""
+    code = (
+        "import sys, time\n"
+        "from trueredact import cli\n"
+        "def deaf(*args, **kwargs):\n"
+        "    print('working', flush=True)\n"
+        "    end = time.monotonic() + 10\n"
+        "    while time.monotonic() < end:\n"
+        "        try:\n"
+        "            time.sleep(0.1)\n"
+        "        except KeyboardInterrupt:\n"
+        "            pass\n"
+        "cli.build_report = cli.Session = deaf\n"
+        "sys.exit(cli.main(sys.argv[1:]))\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, command, leaky],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert child.stdout.readline() == b"working\n"
+    started = time.monotonic()
+    child.send_signal(signal.SIGINT)
+    _, err = child.communicate(timeout=20)
+    assert time.monotonic() - started < 1
+    assert child.returncode == EXIT_STOPPED
+    assert err == b"stopped, the check was not finished\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGINT for a child there")
+def test_ctrl_c_leaves_no_half_written_file(leaky, tmp_path):
+    code = (
+        "import os, sys, time\n"
+        "from trueredact import cli\n"
+        "real = os.write\n"
+        "def slow(fd, data):\n"
+        "    if fd > 2:\n"
+        "        real(fd, bytes(data[:10]))\n"
+        "        print('writing', flush=True)\n"
+        "        time.sleep(10)\n"
+        "    return real(fd, data)\n"
+        "os.write = slow\n"
+        "sys.exit(cli.main(['fix', sys.argv[1]]))\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, leaky],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert child.stdout.readline() == b"writing\n"
+    child.send_signal(signal.SIGINT)
+    child.communicate(timeout=20)
+    assert child.returncode == EXIT_STOPPED
+    assert [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
+
+
+def test_the_interrupt_handler_of_the_caller_comes_back(leaky):
+    before = signal.getsignal(signal.SIGINT)
+    main(["scan", leaky])
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+# ------------------------------------------------------ names that try to deceive
+
+
+NASTY = "a\nno fake redaction found\r\u202egpj.\u2066\u200f\u2028\x1b[2J\x85.pdf"
+STEERS = "\r\u202e\u2066\u200f\u2028\x1b\x85"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no such names there")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "scan",
+        "fix",
+        "not a pdf",
+        "missing",
+        "reports",
+        "conflict",
+        "exists",
+        "argument",
+    ],
+)
+def test_a_file_name_cannot_fake_a_line_or_turn_the_text(pdf, tmp_path, capfd, case):
+    if case == "missing":
+        path = str(tmp_path / NASTY)
+    else:
+        path = pdf(NASTY, b"junk" if case == "not a pdf" else fx.fake_redacted())
+    report = str(tmp_path / ("report" + NASTY))
+    if case == "argument":
+        with pytest.raises(SystemExit):
+            main(["scan", path, NASTY])
+    elif case in ("reports", "conflict", "exists"):
+        if case == "exists":
+            open(report, "w").close()
+        main(["scan", path, "--json", path if case == "conflict" else report])
+    else:
+        main(["fix" if case == "fix" else "scan", path])
+        if case == "fix":
+            main(["fix", path])
+    captured = capfd.readouterr()
+    said = captured.out + captured.err
+    assert not set(said) & set(STEERS)
+    assert not [x for x in said.splitlines() if x.startswith("no fake redaction")]
+    assert "\\u202e" in said, "it is shown, not dropped"
+
+
+def test_recovered_text_cannot_fake_a_line_or_turn_the_text(leaky, capsys, monkeypatch):
+    from dataclasses import replace
+
+    real = cli.build_report
+
+    def nasty(doc, path):
+        report = real(doc, path)
+        findings = tuple(
+            replace(
+                f,
+                reason=NASTY,
+                covered=tuple(replace(c, text=NASTY) for c in f.covered),
+            )
+            for f in report.findings
+        )
+        return replace(report, findings=findings)
+
+    monkeypatch.setattr(cli, "build_report", nasty)
+    main(["scan", leaky])
+    out = capsys.readouterr().out
+    assert not set(out) & set(STEERS)
+    assert not [x for x in out.splitlines() if x.startswith("no fake redaction")]
+
+
+def test_letters_that_join_or_part_are_left_alone(pdf, capsys):
+    """Persian and Hindi file names need them, and they turn nothing around."""
+    main(["scan", pdf("\u0645\u06cc\u200c\u0634\u0648\u062f.pdf", fx.clean())])
+    assert "\u0645\u06cc\u200c\u0634\u0648\u062f.pdf" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------- reports are private
+
+
+@pytest.mark.parametrize("flag", ["--json", "--html"])
+@pytest.mark.parametrize("form", ["file", "link", "dangling link", "folder"])
+def test_a_report_never_replaces_what_is_there(leaky, tmp_path, capsys, flag, form):
+    target, other = tmp_path / "report", tmp_path / "other"
+    if form == "folder":
+        target.mkdir()
+    elif form == "file":
+        target.write_text("mine")
+    else:
+        target.symlink_to(other)
+        if form == "link":
+            other.write_text("mine")
+    assert main(["scan", leaky, flag, str(target)]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert captured.out == "", "refused before the work"
+    assert flag in captured.err and "already exists" in captured.err
+    assert "--force" in captured.err
+    if form in ("file", "link"):
+        assert target.read_text() == "mine"
+    assert other.exists() == (form == "link")
+
+
+@pytest.mark.parametrize("flag", ["--json", "--html"])
+def test_force_replaces_a_report_and_never_what_a_link_points_to(leaky, tmp_path, flag):
+    report, other = tmp_path / "report", tmp_path / "other"
+    report.write_text("old")
+    assert main(["scan", leaky, flag, str(report), "--force"]) == EXIT_LEAK
+    assert fx.SECRET in report.read_text(encoding="utf-8")
+
+    other.write_text("mine")
+    report.unlink()
+    report.symlink_to(other)
+    assert main(["scan", leaky, flag, str(report), "--force"]) == EXIT_LEAK
+    assert other.read_text() == "mine"
+    assert not report.is_symlink() and fx.SECRET in report.read_text(encoding="utf-8")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["bad.pdf", "other", "report"]
+
+
+@pytest.mark.parametrize("form", ["same", "symlink", "hardlink"])
+def test_force_still_never_touches_the_input(leaky, tmp_path, capsys, form):
+    target = tmp_path / "other.pdf"
+    if form == "same":
+        target = leaky
+    elif form == "symlink":
+        target.symlink_to(leaky)
+    else:
+        os.link(leaky, target)
+    assert main(["scan", leaky, "--json", str(target), "--force"]) == EXIT_ERROR
+    assert "would overwrite" in capsys.readouterr().err
+    with open(leaky, "rb") as fh:
+        assert fh.read().startswith(b"%PDF-")
+
+
+def test_force_does_not_replace_a_folder_or_a_device(leaky, tmp_path, capsys):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for target in [folder, *(["/dev/null"] if os.path.exists("/dev/null") else [])]:
+        assert main(["scan", leaky, "--json", str(target), "--force"]) == EXIT_ERROR
+        assert "not a normal file" in capsys.readouterr().err
+    assert folder.is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no such file modes there")
+@pytest.mark.parametrize("force", [[], ["--force"]])
+def test_reports_are_no_more_open_than_the_file(leaky, tmp_path, force):
+    os.chmod(leaky, 0o600)
+    reports = [tmp_path / "r.json", tmp_path / "r.html"]
+    if force:
+        for path in reports:
+            path.touch(0o664)
+    main(["scan", leaky, "--json", str(reports[0]), "--html", str(reports[1]), *force])
+    assert [p.stat().st_mode & 0o777 for p in reports] == [0o600, 0o600]
+
+
+def test_a_report_that_cannot_be_built_leaves_the_old_file_alone(
+    leaky, tmp_path, monkeypatch
+):
+    report = tmp_path / "r.json"
+    report.write_text("old")
+
+    def fail(_report):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(cli.report_json, "dumps", fail)
+    assert main(["scan", leaky, "--json", str(report), "--force"]) == EXIT_LEAK
+    assert report.read_text() == "old"
+
+
+# --------------------------------------------------------------- what was not checked
+
+
+def everything():
+    doc = pymupdf.open("pdf", join(fx.fake_redacted(), scanned_page()))
+    doc.embfile_add("notes.txt", b"hello")
+    doc.set_metadata({"title": "Letter to Maria"})
+    return doc.tobytes()
+
+
+@pytest.mark.parametrize(
+    "build", [fx.clean, fx.fake_redacted, fx.photo_over_text, scanned_page, everything]
+)
+def test_a_scan_says_what_was_not_checked_like_fix_and_the_window(pdf, capsys, build):
+    data = build()
+    path = pdf("x.pdf", data)
+    main(["scan", path])
+    said = [x for x in capsys.readouterr().out.splitlines() if x.startswith("Still ")]
+    main(["fix", path])
+    fixed = [x for x in capsys.readouterr().out.splitlines() if x.startswith("Still ")]
+    assert said == fixed and len(said) == 1
+    assert "names that were never covered" in said[0]
+    if build is everything:
+        for words in ("text inside pictures", "attached files", "document properties"):
+            assert words in said[0]
 
 
 # -------------------------------------------------------------------------- ui

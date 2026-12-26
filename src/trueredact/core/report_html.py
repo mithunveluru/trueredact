@@ -292,8 +292,6 @@ def render(report: ScanReport, doc: pymupdf.Document) -> str:
     )
 
 
-def write(report: ScanReport, doc: pymupdf.Document, path: str | Path) -> None:
-    # Built and encoded first, so a failure cannot leave an empty file behind.
+def to_bytes(report: ScanReport, doc: pymupdf.Document) -> bytes:
     # Broken characters from a damaged file or an odd file name become "?"
-    content = render(report, doc).encode("utf-8", "replace")
-    Path(path).write_bytes(content)
+    return render(report, doc).encode("utf-8", "replace")

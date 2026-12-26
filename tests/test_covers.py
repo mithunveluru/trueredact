@@ -624,7 +624,9 @@ def test_malformed_unicode_survives_the_json_report(tmp_path):
     findings = scan(doc.tobytes())
     assert findings[0].verdict is Verdict.FAKE_REDACTION
     out = tmp_path / "report.json"
-    report_json.write(ScanReport("a.pdf", 1, tuple(findings), "now"), out)
+    out.write_bytes(
+        report_json.to_bytes(ScanReport("a.pdf", 1, tuple(findings), "now"))
+    )
     assert json.loads(out.read_text(encoding="utf-8"))["has_leak"] is True
 
 

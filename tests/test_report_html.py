@@ -14,7 +14,7 @@ from fixtures import generate_fixtures as fx
 
 from trueredact.cli import build_report
 from trueredact.core.models import CoveredSpan, Finding, ScanReport, Verdict
-from trueredact.core.report_html import render, write
+from trueredact.core.report_html import render, to_bytes
 
 
 class _WellFormed(HTMLParser):
@@ -160,7 +160,7 @@ def test_write_produces_a_utf8_file(tmp_path):
     report, doc = report_for(fx.fake_redacted())
     out = tmp_path / "report.html"
     try:
-        write(report, doc, out)
+        out.write_bytes(to_bytes(report, doc))
     finally:
         doc.close()
     text = out.read_text(encoding="utf-8")
@@ -191,5 +191,5 @@ def test_text_that_is_not_valid_unicode_still_gives_a_readable_report(tmp_path):
     finding = Finding(1, Verdict.FAKE_REDACTION, "r", covered=(span,))
     out = tmp_path / "r.html"
     doc = pymupdf.open("pdf", fx.clean())
-    write(ScanReport("name\udcff.pdf", 1, (finding,), "now"), doc, out)
+    out.write_bytes(to_bytes(ScanReport("name\udcff.pdf", 1, (finding,), "now"), doc))
     assert "Jane" in out.read_bytes().decode("utf-8")
