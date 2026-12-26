@@ -8,12 +8,16 @@ import type {
   ReasonCode,
   ScanResult,
 } from '../engine'
-import { known, useI18n } from '../i18n'
+import { known, useI18n, type TextKey } from '../i18n'
 import { ScanLight } from '../motion/ScanLight'
-import { areasOf, Marks } from './Marks'
+import { examples } from './files'
+import { areasOf, Marks, underBox } from './Marks'
 import { PageImage } from './PageImage'
 import { SpotList } from './SpotList'
 import { EngineLine } from './Start'
+
+/** Under a box, and the same words in plain sight on the page. */
+export const isOpenToo = ({ code }: Finding) => code === 'repeated'
 
 export function Result(props: {
   engine: Engine
@@ -38,7 +42,11 @@ export function Result(props: {
   // The light passes over the first page that is shown, not over each one after it.
   const [passing, setPassing] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
-  const [included, setIncluded] = useState<ReadonlySet<string>>(new Set())
+  // Someone covered these words, so taking them out from under the box is what they wanted.
+  // Nothing on the page looks different afterwards, and the tick can be taken away.
+  const [included, setIncluded] = useState<ReadonlySet<string>>(
+    () => new Set(result.findings.filter((f) => f.fixable && isOpenToo(f)).map(({ id }) => id)),
+  )
   /** How much of a fixed copy is made, from 0 to 1. */
   const [share, setShare] = useState<number | null>(null)
   const [refused, setRefused] = useState<ReasonCode | '' | null>(null)
@@ -52,11 +60,12 @@ export function Result(props: {
     return () => void (here.current = false)
   }, [])
 
-  const undecided = result.findings.filter((f) => f.verdict === 'uncertain')
+  const openToo = result.findings.filter(isOpenToo)
+  const undecided = result.findings.filter((f) => f.verdict === 'uncertain' && !isOpenToo(f))
   const canFix =
     refused === null &&
     result.findings.some((f) => f.fixable && (f.verdict === 'leak' || included.has(f.id)))
-  const canTick = undecided.some((f) => f.fixable)
+  const canTick = result.findings.some((f) => f.verdict === 'uncertain' && f.fixable)
 
   const turnTo = (next: number) => {
     if (next === page) return
@@ -117,16 +126,29 @@ export function Result(props: {
 
   const unmarked =
     result.verdict === 'uncertain' && !result.findings.some((f) => areasOf(f).length > 0)
+  const onlyOpenToo = openToo.length > 0 && openToo.length === result.findings.length
   const file = { file: <bdi>{props.file.name}</bdi> }
+  const lead = (): TextKey => {
+    if (onlyOpenToo) return 'result.repeated_lead'
+    if (unmarked) return 'result.unmarked_lead'
+    if (
+      result.verdict === 'leak' &&
+      !result.findings.every((f) => f.verdict !== 'leak' || underBox(f))
+    )
+      return 'result.leak_lead_open'
+    return `result.${result.verdict}_lead`
+  }
   const title = {
     leak: () =>
       result.hidden_words ? plural('result.leak', result.hidden_words) : t('result.leak_no_count'),
-    // Nothing was left unchecked then. The text is just not where anyone would see it.
+    // Nothing was left unchecked if all of it is covered but also open, or not shown at all.
     uncertain: () =>
       t(
-        result.findings.every(({ code }) => code === 'not_shown')
-          ? 'result.not_shown'
-          : 'result.uncertain',
+        onlyOpenToo
+          ? 'result.repeated'
+          : undecided.every(({ code }) => code === 'not_shown') && result.findings.length > 0
+            ? 'result.not_shown'
+            : 'result.uncertain',
       ),
     clean: () => t('result.clean'),
   }[result.verdict]()
@@ -138,9 +160,13 @@ export function Result(props: {
           {title}
         </h1>
         <div className="lead">
-          <p>{rich(unmarked ? 'result.unmarked_lead' : `result.${result.verdict}_lead`, file)}</p>
+          <p>{rich(lead(), file)}</p>
+          {examples.has(props.file) && <p>{t('result.example_removed')}</p>}
           {result.verdict === 'leak' && undecided.length > 0 && (
             <p className="unsure">{plural('result.also_uncertain', undecided.length)}</p>
+          )}
+          {openToo.length > 0 && !onlyOpenToo && (
+            <p className="unsure">{plural('result.also_repeated', openToo.length)}</p>
           )}
           {result.pages_checked < result.page_count && (
             <p className="unsure">

@@ -37,9 +37,12 @@
   },
   "result.leak_no_count": "Texto oculto ainda pode ser lido",
   "result.leak_lead": "Qualquer pessoa que abrir {file} pode copiar o que está sob as tarjas.",
+  "result.leak_lead_open": "Qualquer pessoa que abrir {file} pode copiar estas palavras ocultas.",
   "result.uncertain": "Não conseguimos verificar tudo",
   "result.not_shown": "Este arquivo contém texto que a página não mostra",
+  "result.repeated": "As palavras cobertas também podem ser lidas sem tarja na mesma página",
   "result.uncertain_lead": "Olhe você mesmo os pontos marcados em {file} antes de compartilhar.",
+  "result.repeated_lead": "Uma cópia corrigida de {file} remove as palavras cobertas. As que estão à vista ficam. Se ninguém deve vê-las, remova-as no programa que criou o PDF.",
   "result.unmarked_lead": "Olhe você mesmo os pontos listados de {file} antes de compartilhar.",
   "result.clean": "Nenhum texto oculto encontrado",
   "result.clean_lead": "Procuramos texto escondido sob tarjas em {file} e não encontramos nenhum.",
@@ -48,6 +51,12 @@
     "many": "Mais {n} de pontos ficaram em dúvida.",
     "other": "Mais {n} pontos ficaram em dúvida."
   },
+  "result.also_repeated": {
+    "one": "{n} lugar coberto também pode ser lido sem tarja na sua página.",
+    "many": "{n} de lugares cobertos também podem ser lidos sem tarja nas suas páginas.",
+    "other": "{n} lugares cobertos também podem ser lidos sem tarja nas suas páginas."
+  },
+  "result.example_removed": "A tarja preta sem número foi feita do jeito certo. Não há mais texto sob ela.",
   "result.pages_checked": "{checked} de {total} páginas foram verificadas.",
   "files.skipped": {
     "one": "Mais {n} arquivo não foi verificado. Verifique um arquivo de cada vez.",
@@ -73,6 +82,7 @@
   "not_checked.uncovered_names": "nomes que nunca foram cobertos",
   "list.readable": "Ainda pode ser lido",
   "list.undecided": "Em dúvida",
+  "list.repeated": "Coberto, mas também à vista na mesma página",
   "list.page": "Página {page}",
   "list.unmarked": "Não dá para marcar isto na página.",
   "list.places": {
@@ -104,6 +114,7 @@
   },
   "list.details": "Detalhes",
   "finding.covered": "Texto sob uma tarja",
+  "finding.covered_no_box": "Texto oculto, sem tarja por cima",
   "finding.covered_unsure": "Texto sob uma tarja, talvez só o rótulo de uma tarja anterior",
   "finding.redact_mark": "Marcado para remoção, mas nunca removido",
   "finding.partly_covered": "Coberto só em parte",
@@ -118,6 +129,7 @@
   "finding.limit": "Há coisas demais nesta página para verificar tudo",
   "finding.unknown": "Um ponto que você deve olhar",
   "why.covered": "Estas palavras não aparecem na página, mas continuam no arquivo. Qualquer pessoa pode selecioná-las e copiá-las.",
+  "why.covered_no_box": "Estas palavras têm a cor do papel, estão sob uma imagem ou são invisíveis de outro modo. Elas continuam no arquivo. Qualquer pessoa pode selecioná-las e copiá-las.",
   "why.covered_unsure": "Estas palavras estão sobre uma tarja anterior e outra tarja as cobre. Talvez só digam que algo foi removido. Olhe você mesmo.",
   "why.redact_mark": "Este ponto foi marcado para remoção, mas a última etapa nunca foi feita. As palavras continuam no arquivo.",
   "why.partly_covered": "A tarja não cobre estas letras por completo, então uma parte ainda pode ser legível.",

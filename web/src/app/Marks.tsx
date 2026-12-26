@@ -17,11 +17,20 @@ export const place = ([x0, y0, x1, y1]: Box) => ({
 /** The engine marks words on an earlier box of the same colour as covered, but not certain. */
 const isUnsure = ({ code, verdict }: Finding) => code === 'covered' && verdict === 'uncertain'
 
-export const nameOf = (finding: Finding): TextKey =>
-  isUnsure(finding) ? 'finding.covered_unsure' : known(`finding.${finding.code}`, 'finding.unknown')
+/** Hidden by a box. Words in the colour of the paper or under a picture have no box. */
+export const underBox = ({ code, cover }: Finding) => code === 'covered' && cover.length > 0
 
-export const whyOf = (finding: Finding): TextKey =>
-  isUnsure(finding) ? 'why.covered_unsure' : known(`why.${finding.code}`, 'why.unknown')
+export const nameOf = (finding: Finding): TextKey => {
+  if (isUnsure(finding)) return 'finding.covered_unsure'
+  if (finding.code === 'covered' && !underBox(finding)) return 'finding.covered_no_box'
+  return known(`finding.${finding.code}`, 'finding.unknown')
+}
+
+export const whyOf = (finding: Finding): TextKey => {
+  if (isUnsure(finding)) return 'why.covered_unsure'
+  if (finding.code === 'covered' && !underBox(finding)) return 'why.covered_no_box'
+  return known(`why.${finding.code}`, 'why.unknown')
+}
 
 /** Where a finding is on its page. Empty if the words are not on the visible page at all. */
 export const areasOf = ({ cover, boxes }: Finding) => (cover.length ? cover : boxes)

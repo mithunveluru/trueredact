@@ -35,9 +35,12 @@
   },
   "result.leak_no_count": "Verdeckter Text ist noch lesbar",
   "result.leak_lead": "Wer {file} öffnet, kann kopieren, was unter den Balken steht.",
+  "result.leak_lead_open": "Wer {file} öffnet, kann diese verdeckten Wörter kopieren.",
   "result.uncertain": "Wir konnten nicht alles prüfen",
   "result.not_shown": "Diese Datei enthält Text, den die Seite nicht zeigt",
+  "result.repeated": "Die verdeckten Wörter stehen auf derselben Seite auch offen lesbar",
   "result.uncertain_lead": "Sehen Sie sich die markierten Stellen in {file} selbst an, bevor Sie die Datei weitergeben.",
+  "result.repeated_lead": "Eine korrigierte Kopie von {file} entfernt die verdeckten Wörter. Die offenen bleiben. Wenn niemand sie sehen soll, entfernen Sie sie im Programm, mit dem das PDF erstellt wurde.",
   "result.unmarked_lead": "Sehen Sie die aufgelisteten Stellen in {file} selbst an, bevor Sie die Datei weitergeben.",
   "result.clean": "Kein verdeckter Text gefunden",
   "result.clean_lead": "Wir haben in {file} nach Text unter Balken gesucht und keinen gefunden.",
@@ -45,6 +48,11 @@
     "one": "{n} weitere Stelle ist unklar.",
     "other": "{n} weitere Stellen sind unklar."
   },
+  "result.also_repeated": {
+    "one": "{n} verdeckte Stelle steht auf ihrer Seite auch offen lesbar.",
+    "other": "{n} verdeckte Stellen stehen auf ihren Seiten auch offen lesbar."
+  },
+  "result.example_removed": "Der Balken ohne Nummer wurde richtig geschwärzt. Darunter steht kein Text mehr.",
   "result.pages_checked": "{checked} von {total} Seiten wurden geprüft.",
   "files.skipped": {
     "one": "{n} weitere Datei wurde nicht geprüft. Prüfen Sie eine Datei nach der anderen.",
@@ -69,6 +77,7 @@
   "not_checked.uncovered_names": "Namen, die nie verdeckt wurden",
   "list.readable": "Noch lesbar",
   "list.undecided": "Unklar",
+  "list.repeated": "Verdeckt, aber auf derselben Seite auch offen",
   "list.page": "Seite {page}",
   "list.unmarked": "Auf der Seite lässt sich das nicht markieren.",
   "list.places": {
@@ -97,6 +106,7 @@
   },
   "list.details": "Einzelheiten",
   "finding.covered": "Text unter einem Balken",
+  "finding.covered_no_box": "Unsichtbarer Text ohne Balken darüber",
   "finding.covered_unsure": "Text unter einem Balken, vielleicht nur die Beschriftung eines früheren Balkens",
   "finding.redact_mark": "Zum Entfernen markiert, aber nie entfernt",
   "finding.partly_covered": "Nur teilweise verdeckt",
@@ -111,6 +121,7 @@
   "finding.limit": "Auf dieser Seite ist zu viel, um alles zu prüfen",
   "finding.unknown": "Eine Stelle, die Sie selbst ansehen sollten",
   "why.covered": "Diese Wörter sind auf der Seite nicht zu sehen, stehen aber noch in der Datei. Jeder kann sie markieren und kopieren.",
+  "why.covered_no_box": "Diese Wörter haben die Farbe des Papiers, liegen unter einem Bild oder sind auf andere Weise unsichtbar. Sie stehen noch in der Datei. Jeder kann sie markieren und kopieren.",
   "why.covered_unsure": "Diese Wörter stehen auf einem früheren Balken und sind von einem zweiten verdeckt. Vielleicht sagen sie nur, dass etwas entfernt wurde. Sehen Sie selbst nach.",
   "why.redact_mark": "Diese Stelle wurde zum Entfernen markiert, aber der letzte Schritt fehlt. Die Wörter stehen noch in der Datei.",
   "why.partly_covered": "Der Balken verdeckt diese Buchstaben nicht ganz, ein Teil könnte also noch lesbar sein.",

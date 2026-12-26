@@ -35,9 +35,12 @@
   },
   "result.leak_no_count": "Hidden text can still be read",
   "result.leak_lead": "Anyone who opens {file} can copy what is under the boxes.",
+  "result.leak_lead_open": "Anyone who opens {file} can copy these hidden words.",
   "result.uncertain": "We could not check everything",
   "result.not_shown": "This file holds text that the page does not show",
+  "result.repeated": "The covered words can also be read openly on the same page",
   "result.uncertain_lead": "Look at the marked places in {file} yourself before you share it.",
+  "result.repeated_lead": "A fixed copy of {file} takes out the covered words. The open ones stay, so if nobody should see them, remove them in the program that made the PDF.",
   "result.unmarked_lead": "Look at the places listed for {file} yourself before you share it.",
   "result.clean": "No hidden text found",
   "result.clean_lead": "We looked for text hidden under boxes in {file} and found none.",
@@ -45,6 +48,11 @@
     "one": "{n} more place could not be decided.",
     "other": "{n} more places could not be decided."
   },
+  "result.also_repeated": {
+    "one": "{n} covered place can also be read openly on its page.",
+    "other": "{n} covered places can also be read openly on their pages."
+  },
+  "result.example_removed": "The black box without a number was redacted properly. There is no text left under it.",
   "result.pages_checked": "{checked} of {total} pages were checked.",
   "files.skipped": {
     "one": "{n} other file was not checked. Check one file at a time.",
@@ -69,6 +77,7 @@
   "not_checked.uncovered_names": "names that were never covered",
   "list.readable": "Can still be read",
   "list.undecided": "Could not be decided",
+  "list.repeated": "Covered, but also open on the same page",
   "list.page": "Page {page}",
   "list.unmarked": "It cannot be marked on the page.",
   "list.places": {
@@ -97,6 +106,7 @@
   },
   "list.details": "Details",
   "finding.covered": "Text under a box",
+  "finding.covered_no_box": "Hidden text with no box over it",
   "finding.covered_unsure": "Text under a box, maybe only the label of an earlier box",
   "finding.redact_mark": "Marked for removal, but never removed",
   "finding.partly_covered": "Only partly covered",
@@ -111,6 +121,7 @@
   "finding.limit": "There is too much on this page to check it all",
   "finding.unknown": "A place you should look at yourself",
   "why.covered": "These words cannot be seen on the page, but they are still in the file. Anyone can select and copy them.",
+  "why.covered_no_box": "These words have the colour of the paper, lie under a picture, or are invisible in another way. They are still in the file. Anyone can select and copy them.",
   "why.covered_unsure": "These words stand on an earlier box and are covered by a second one. They may only say that something was removed. Look at them yourself.",
   "why.redact_mark": "This place was marked for removal, but the last step was never done. The words are still in the file.",
   "why.partly_covered": "The box does not cover these letters completely, so part of them may still be readable.",

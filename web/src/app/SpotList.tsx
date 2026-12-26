@@ -21,10 +21,20 @@ export function SpotList(props: {
   const [listed, setListed] = useState<ReadonlySet<string>>(new Set())
   const withText = spots.filter(({ finding }) => finding.text)
   const allShown = withText.length > 0 && withText.every(({ finding }) => shown.has(finding.id))
+  const openToo = spots.filter(({ finding }) => finding.code === 'repeated')
   const groups = [
-    { title: t('list.readable'), verdict: 'leak' },
-    { title: t('list.undecided'), verdict: 'uncertain' },
-  ] as const
+    {
+      title: t('list.readable'),
+      verdict: 'leak',
+      mine: spots.filter(({ finding }) => finding.verdict === 'leak'),
+    },
+    { title: t('list.repeated'), verdict: 'uncertain', mine: openToo },
+    {
+      title: t('list.undecided'),
+      verdict: 'uncertain',
+      mine: spots.filter((spot) => spot.finding.verdict === 'uncertain' && !openToo.includes(spot)),
+    },
+  ]
 
   return (
     <div className="list">
@@ -40,8 +50,7 @@ export function SpotList(props: {
           {t(allShown ? 'list.hide_all' : 'list.show_all')}
         </button>
       )}
-      {groups.map(({ title, verdict }) => {
-        const mine = spots.filter(({ finding }) => finding.verdict === verdict)
+      {groups.map(({ title, verdict, mine }) => {
         if (!mine.length) return null
         const kinds = new Map<TextKey, Spot[]>()
         for (const spot of verdict === 'uncertain' ? mine : []) {
@@ -53,7 +62,7 @@ export function SpotList(props: {
           ({ finding }) => !large.some(([name]) => name === nameOf(finding)),
         )
         return (
-          <section key={verdict} data-verdict={verdict}>
+          <section key={title} data-verdict={verdict}>
             <h2>{title}</h2>
             {large.map(([name, same]) => (
               <Kind

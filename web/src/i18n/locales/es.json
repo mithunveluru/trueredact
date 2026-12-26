@@ -37,9 +37,12 @@
   },
   "result.leak_no_count": "Aún se puede leer texto oculto",
   "result.leak_lead": "Cualquiera que abra {file} puede copiar lo que hay bajo los recuadros.",
+  "result.leak_lead_open": "Cualquiera que abra {file} puede copiar estas palabras ocultas.",
   "result.uncertain": "No pudimos revisarlo todo",
   "result.not_shown": "Este archivo contiene texto que la página no muestra",
+  "result.repeated": "Las palabras tapadas también se pueden leer sin tapar en la misma página",
   "result.uncertain_lead": "Mira tú mismo los lugares marcados en {file} antes de compartirlo.",
+  "result.repeated_lead": "Una copia corregida de {file} quita las palabras tapadas. Las que están a la vista se quedan. Si nadie debe verlas, quítalas en el programa que creó el PDF.",
   "result.unmarked_lead": "Mira tú mismo los lugares de la lista de {file} antes de compartirlo.",
   "result.clean": "No se encontró texto oculto",
   "result.clean_lead": "Buscamos texto oculto bajo recuadros en {file} y no encontramos ninguno.",
@@ -48,6 +51,12 @@
     "many": "Hay {n} de lugares más que no pudimos decidir.",
     "other": "Hay {n} lugares más que no pudimos decidir."
   },
+  "result.also_repeated": {
+    "one": "{n} lugar tapado también se puede leer sin tapar en su página.",
+    "many": "{n} de lugares tapados también se pueden leer sin tapar en sus páginas.",
+    "other": "{n} lugares tapados también se pueden leer sin tapar en sus páginas."
+  },
+  "result.example_removed": "El recuadro negro sin número se censuró bien. Ya no hay texto debajo.",
   "result.pages_checked": "Se revisaron {checked} de {total} páginas.",
   "files.skipped": {
     "one": "{n} archivo más no se revisó. Revisa los archivos de uno en uno.",
@@ -73,6 +82,7 @@
   "not_checked.uncovered_names": "nombres que nunca se taparon",
   "list.readable": "Aún se puede leer",
   "list.undecided": "No se pudo decidir",
+  "list.repeated": "Tapado, pero también a la vista en la misma página",
   "list.page": "Página {page}",
   "list.unmarked": "No se puede marcar en la página.",
   "list.places": {
@@ -104,6 +114,7 @@
   },
   "list.details": "Detalles",
   "finding.covered": "Texto bajo un recuadro",
+  "finding.covered_no_box": "Texto oculto sin recuadro encima",
   "finding.covered_unsure": "Texto bajo un recuadro, quizá solo la etiqueta de un recuadro anterior",
   "finding.redact_mark": "Marcado para quitar, pero nunca quitado",
   "finding.partly_covered": "Tapado solo en parte",
@@ -118,6 +129,7 @@
   "finding.limit": "Hay demasiado en esta página para revisarlo todo",
   "finding.unknown": "Un lugar que debes mirar tú mismo",
   "why.covered": "Estas palabras no se ven en la página, pero siguen en el archivo. Cualquiera puede seleccionarlas y copiarlas.",
+  "why.covered_no_box": "Estas palabras tienen el color del papel, están bajo una imagen o son invisibles por otro motivo. Siguen en el archivo. Cualquiera puede seleccionarlas y copiarlas.",
   "why.covered_unsure": "Estas palabras están sobre un recuadro anterior y otro recuadro las tapa. Quizá solo digan que se quitó algo. Míralas tú mismo.",
   "why.redact_mark": "Este lugar se marcó para quitarlo, pero nunca se hizo el último paso. Las palabras siguen en el archivo.",
   "why.partly_covered": "El recuadro no tapa del todo estas letras, así que una parte aún podría leerse.",

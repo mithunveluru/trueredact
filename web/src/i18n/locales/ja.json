@@ -33,15 +33,22 @@
   },
   "result.leak_no_count": "隠した文字がまだ読めます",
   "result.leak_lead": "{file}を開いた人は誰でも、黒塗りの下の文字をコピーできます。",
+  "result.leak_lead_open": "{file}を開いた人は誰でも、この隠れた文字をコピーできます。",
   "result.uncertain": "確認できなかった部分があります",
   "result.not_shown": "このファイルには、ページに表示されない文字があります",
+  "result.repeated": "隠した言葉が、同じページで隠されずに読めます",
   "result.uncertain_lead": "共有する前に、{file}の印が付いた場所をご自身で見てください。",
+  "result.repeated_lead": "{file}の修正済みコピーでは、隠した言葉を取り除きます。隠されていない言葉は残ります。見せたくない場合は、PDFを作ったソフトで削除してください。",
   "result.unmarked_lead": "共有する前に、{file}の一覧にある場所をご自分で確認してください。",
   "result.clean": "隠れた文字は見つかりませんでした",
   "result.clean_lead": "{file}で黒塗りの下に隠れた文字を探しましたが、見つかりませんでした。",
   "result.also_uncertain": {
     "other": "ほかに{n}か所、判断できませんでした。"
   },
+  "result.also_repeated": {
+    "other": "隠した場所のうち{n}か所の言葉は、同じページで隠されずに読めます。"
+  },
+  "result.example_removed": "番号のない黒塗りは正しく処理されています。その下に文字は残っていません。",
   "result.pages_checked": "{total}ページ中{checked}ページを確認しました。",
   "files.skipped": {
     "other": "ほかの{n}個のファイルは確認していません。1つずつ確認してください。"
@@ -65,6 +72,7 @@
   "not_checked.uncovered_names": "もともと隠していない名前",
   "list.readable": "まだ読めます",
   "list.undecided": "判断できませんでした",
+  "list.repeated": "隠されているが、同じページで読める",
   "list.page": "{page}ページ",
   "list.unmarked": "ページ上に印を付けることはできません。",
   "list.places": {
@@ -90,6 +98,7 @@
   },
   "list.details": "詳細",
   "finding.covered": "黒塗りの下の文字",
+  "finding.covered_no_box": "黒塗りなしで隠れている文字",
   "finding.covered_unsure": "黒塗りの下の文字。前の黒塗りに書かれたラベルだけかもしれません",
   "finding.redact_mark": "削除の印だけで、削除されていません",
   "finding.partly_covered": "一部だけ隠れています",
@@ -104,6 +113,7 @@
   "finding.limit": "このページは内容が多すぎて、すべては確認できません",
   "finding.unknown": "ご自分で確認してほしい場所",
   "why.covered": "この言葉はページ上では見えませんが、ファイルに残っています。誰でも選択してコピーできます。",
+  "why.covered_no_box": "この言葉は、紙と同じ色である、画像の下にある、またはほかの理由で見えません。ファイルには残っています。誰でも選択してコピーできます。",
   "why.covered_unsure": "この言葉は前の黒塗りの上に書かれ、別の黒塗りで隠れています。何かを削除したという表示だけかもしれません。ご自分で確認してください。",
   "why.redact_mark": "この場所には削除の印が付いていますが、最後の手順が行われていません。言葉はファイルに残っています。",
   "why.partly_covered": "黒塗りがこの文字を完全には隠していないため、一部がまだ読めるかもしれません。",

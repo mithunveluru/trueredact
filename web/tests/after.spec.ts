@@ -180,6 +180,20 @@ test('with reduced motion nothing lies over the file at any time', async ({ page
   expect(await over(page)).toEqual([])
 })
 
+test('text without a box is not called text under a box', async ({ page }) => {
+  await page.goto('./')
+  for (const name of ['white_text', 'picture_over_name']) {
+    await checked(page, pdf(name))
+    await page.getByText('Details').click()
+    await expect(page.locator('main')).toContainText('Hidden text with no box over it')
+    await expect(page.locator('.lead')).toContainText('can copy these hidden words')
+    await expect(page.locator('main')).not.toContainText(/under (a|the) box/i)
+  }
+  await checked(page, pdf('two_boxes'))
+  await expect(page.locator('.lead')).toContainText('can copy what is under the boxes')
+  await expect(page.locator('.item-what')).toHaveText(['Text under a box', 'Text under a box'])
+})
+
 test('words taken out of the title are not passed over', async ({ page }) => {
   await page.goto('./')
   await checked(page, pdf('name_in_title'))
@@ -190,4 +204,15 @@ test('words taken out of the title are not passed over', async ({ page }) => {
     'Titles, notes and bookmarks that held the removed words can have gaps now.',
   )
   await expectNothingCutOff(page, 'proof')
+})
+
+test('the box in the example that hides nothing is explained', async ({ page }) => {
+  const line = page.getByText('The black box without a number was redacted properly')
+  await page.goto('./')
+  await page.getByRole('button', { name: 'Try an example' }).click()
+  await expect(view(page, 'result')).toBeVisible()
+  await expect(line).toBeVisible()
+  // A file of the visitor is not the example, whatever its name is.
+  await checked(page, 'public/example.pdf')
+  await expect(line).toHaveCount(0)
 })

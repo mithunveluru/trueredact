@@ -37,9 +37,12 @@
   },
   "result.leak_no_count": "Du texte caché est encore lisible",
   "result.leak_lead": "Toute personne qui ouvre {file} peut copier ce qui est sous les cadres.",
+  "result.leak_lead_open": "Toute personne qui ouvre {file} peut copier ces mots cachés.",
   "result.uncertain": "Nous n’avons pas pu tout vérifier",
   "result.not_shown": "Ce fichier contient du texte que la page n’affiche pas",
+  "result.repeated": "Les mots couverts se lisent aussi à découvert sur la même page",
   "result.uncertain_lead": "Regardez vous-même les endroits marqués dans {file} avant de le partager.",
+  "result.repeated_lead": "Une copie corrigée de {file} retire les mots couverts. Ceux qui sont à découvert restent. Si personne ne doit les voir, retirez-les dans le programme qui a créé le PDF.",
   "result.unmarked_lead": "Regardez vous-même les endroits listés pour {file} avant de le partager.",
   "result.clean": "Aucun texte caché trouvé",
   "result.clean_lead": "Nous avons cherché du texte sous des cadres dans {file} et n’en avons pas trouvé.",
@@ -48,6 +51,12 @@
     "many": "{n} d’autres endroits restent incertains.",
     "other": "{n} autres endroits restent incertains."
   },
+  "result.also_repeated": {
+    "one": "{n} endroit couvert se lit aussi à découvert sur sa page.",
+    "many": "{n} d’endroits couverts se lisent aussi à découvert sur leurs pages.",
+    "other": "{n} endroits couverts se lisent aussi à découvert sur leurs pages."
+  },
+  "result.example_removed": "Le cadre noir sans numéro a été caviardé correctement. Il n’y a plus de texte en dessous.",
   "result.pages_checked": "{checked} pages sur {total} ont été vérifiées.",
   "files.skipped": {
     "one": "{n} autre fichier n’a pas été vérifié. Vérifiez un fichier à la fois.",
@@ -73,6 +82,7 @@
   "not_checked.uncovered_names": "les noms jamais couverts",
   "list.readable": "Encore lisible",
   "list.undecided": "Incertain",
+  "list.repeated": "Couvert, mais aussi à découvert sur la même page",
   "list.page": "Page {page}",
   "list.unmarked": "Impossible de le marquer sur la page.",
   "list.places": {
@@ -104,6 +114,7 @@
   },
   "list.details": "Détails",
   "finding.covered": "Texte sous un cadre",
+  "finding.covered_no_box": "Texte caché, sans cadre par-dessus",
   "finding.covered_unsure": "Texte sous un cadre, peut-être seulement l’étiquette d’un cadre précédent",
   "finding.redact_mark": "Marqué pour suppression, mais jamais supprimé",
   "finding.partly_covered": "Couvert seulement en partie",
@@ -118,6 +129,7 @@
   "finding.limit": "Cette page est trop chargée pour être vérifiée en entier",
   "finding.unknown": "Un endroit à regarder vous-même",
   "why.covered": "Ces mots ne se voient pas sur la page, mais ils sont toujours dans le fichier. Tout le monde peut les sélectionner et les copier.",
+  "why.covered_no_box": "Ces mots ont la couleur du papier, sont sous une image ou sont invisibles d’une autre façon. Ils sont toujours dans le fichier. Tout le monde peut les sélectionner et les copier.",
   "why.covered_unsure": "Ces mots sont posés sur un premier cadre et couverts par un second. Ils disent peut-être seulement que quelque chose a été retiré. Regardez-les vous-même.",
   "why.redact_mark": "Cet endroit a été marqué pour être supprimé, mais la dernière étape n’a jamais été faite. Les mots sont toujours dans le fichier.",
   "why.partly_covered": "Le cadre ne couvre pas entièrement ces lettres, une partie est peut-être encore lisible.",

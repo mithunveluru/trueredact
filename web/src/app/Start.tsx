@@ -3,6 +3,7 @@ import { useI18n } from '../i18n'
 import { HeroBar } from '../motion/HeroBar'
 import { savesData } from './App'
 import { ChooseFile } from './ChooseFile'
+import { examples } from './files'
 
 export function Start(props: {
   engine: Engine
@@ -17,7 +18,9 @@ export function Start(props: {
     try {
       const response = await fetch(`${import.meta.env.BASE_URL}example.pdf`)
       if (!response.ok) throw new Error(String(response.status))
-      props.onFile(new File([await response.blob()], 'example.pdf'))
+      const file = new File([await response.blob()], 'example.pdf')
+      examples.add(file)
+      props.onFile(file)
     } catch (error) {
       props.onFail(new EngineProblem(navigator.onLine ? 'load_failed' : 'offline', String(error)))
     }
