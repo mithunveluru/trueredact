@@ -379,3 +379,73 @@ test('the numbers on close lines stay apart, on the page and off the words', asy
   await page.setViewportSize({ width: page.viewportSize()!.width === 360 ? 420 : 900, height: 800 })
   await expect.poll(problems, { timeout: 5000 }).toEqual([])
 })
+
+test('numbers on the marks cover no text, no other mark and no other number', async ({ page }) => {
+  await page.goto('./')
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const name of ['two_boxes', 'close_lines', 'real-chrome-styles', 'open_too_and_leak']) {
+      await checked(page, pdf(name))
+      await expect(page.locator('.page')).toHaveAttribute('data-drawn', 'true')
+      for (const shown of [false, true]) {
+        if (shown) await page.getByRole('button', { name: 'Show all' }).click()
+        const problems = () =>
+          page.evaluate(() => {
+            const image = document.querySelector<HTMLImageElement>('.page img')!
+            const sheet = image.getBoundingClientRect()
+            const canvas = document.createElement('canvas')
+            canvas.width = image.naturalWidth
+            canvas.height = image.naturalHeight
+            const context = canvas.getContext('2d')!
+            context.drawImage(image, 0, 0)
+            const scale = image.naturalWidth / sheet.width
+            const marks = [...document.querySelectorAll('.mark')].map((mark) =>
+              mark.getBoundingClientRect(),
+            )
+            const numbers = [...document.querySelectorAll('.mark-number')]
+              .filter((number) => getComputedStyle(number).visibility !== 'hidden')
+              .map((number) => ({
+                box: number.getBoundingClientRect(),
+                own: number.parentElement!.getBoundingClientRect(),
+                name: number.textContent,
+              }))
+            const meet = (a: DOMRect, b: DOMRect) =>
+              a.left < b.right - 0.5 &&
+              b.left < a.right - 0.5 &&
+              a.top < b.bottom - 0.5 &&
+              b.top < a.bottom - 0.5
+            const same = (a: DOMRect, b: DOMRect) => a.top === b.top && a.left === b.left
+            return numbers.flatMap(({ box, own, name }, i) => {
+              // One plain colour lies under it, the paper or the box.
+              const under = context.getImageData(
+                (box.left - sheet.left + 0.5) * scale,
+                (box.top - sheet.top + 0.5) * scale,
+                (box.width - 1) * scale,
+                (box.height - 1) * scale,
+              ).data
+              let [low, high] = [255, 0]
+              for (let j = 1; j < under.length; j += 4) {
+                low = Math.min(low, under[j]!)
+                high = Math.max(high, under[j]!)
+              }
+              return [
+                ...(high - low > 40 ? [`${name} covers something`] : []),
+                ...(numbers.slice(i + 1).some((other) => meet(box, other.box))
+                  ? [`${name} covers a number`]
+                  : []),
+                ...(marks.some((mark) => !same(mark, own) && meet(box, mark))
+                  ? [`${name} covers another mark`]
+                  : []),
+              ]
+            })
+          })
+        await expect.poll(problems, { message: `${name} at ${width}`, timeout: 5000 }).toEqual([])
+        if (name !== 'real-chrome-styles') {
+          const all = await page.locator('.mark-number').count()
+          const visible = await page.locator('.mark-number').filter({ visible: true }).count()
+          expect(visible, `${name} at ${width}`).toBe(all)
+        }
+      }
+    }
+  }
+})

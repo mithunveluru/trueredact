@@ -46,7 +46,14 @@ export function Marks(props: {
   useLayoutEffect(() => {
     const watch = new ResizeObserver(([entry]) => arrange(entry!.target))
     watch.observe(marks.current!)
-    return () => watch.disconnect()
+    // The numbers keep off the text of the page, so they need its picture.
+    const sheet = marks.current!.parentElement!
+    const drawn = () => marks.current && arrange(marks.current)
+    sheet.addEventListener('load', drawn, true)
+    return () => {
+      watch.disconnect()
+      sheet.removeEventListener('load', drawn, true)
+    }
   }, [])
   useLayoutEffect(() => arrange(marks.current!), [props.shown, props.spots])
   return (
@@ -105,52 +112,137 @@ export function Letters({ finding, size }: { finding: Finding; size: PageSize })
   return [...peeled, ...letters]
 }
 
-/** Between a number and the box next to it. */
-const GAP = 4
+/** Between a number and the box next to it, beyond the line around the box. */
+const GAP = 5
+/** Between a number and the words next to it. */
+const AWAY = 3
+/** Two neighbouring points of the page that differ more than this are no plain colour. */
+const EDGE = 40
 
 /**
- * Puts the numbers of open spots where they cover neither a revealed word nor another
- * number: above the box, else in a free column to its left or right.
+ * Tells whether a part of the page has one plain colour, the empty paper or the inside of
+ * a box. Counts the edges in the picture once, so each question after that is four lookups.
+ */
+function plainParts(image: HTMLImageElement, width: number, height: number) {
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) return null
+  context.drawImage(image, 0, 0, width, height)
+  const { data } = context.getImageData(0, 0, width, height)
+  const row = width + 1
+  const sums = new Uint32Array(row * (height + 1))
+  const jump = (a: number, b: number) =>
+    Math.max(
+      Math.abs(data[a]! - data[b]!),
+      Math.abs(data[a + 1]! - data[b + 1]!),
+      Math.abs(data[a + 2]! - data[b + 2]!),
+    ) > EDGE
+  for (let y = 0; y < height; y++) {
+    let line = 0
+    for (let x = 0; x < width; x++) {
+      const at = (y * width + x) * 4
+      if ((x > 0 && jump(at, at - 4)) || (y > 0 && jump(at, at - width * 4))) line++
+      sums[(y + 1) * row + x + 1] = sums[y * row + x + 1]! + line
+    }
+  }
+  // Some browsers hand out noise instead of the picture, to hide who is looking.
+  if (sums[sums.length - 1]! > width * height * 0.6) return null
+  return (left: number, top: number, right: number, bottom: number) => {
+    const [x0, y0] = [Math.max(0, Math.floor(left) + 1), Math.max(0, Math.floor(top) + 1)]
+    const [x1, y1] = [Math.min(width, Math.ceil(right)), Math.min(height, Math.ceil(bottom))]
+    return (
+      sums[y1 * row + x1]! - sums[y0 * row + x1]! - sums[y1 * row + x0]! + sums[y0 * row + x0]! ===
+      0
+    )
+  }
+}
+
+/** One picture is looked at once, however often its numbers move. */
+let looked: { key: string; plain: ReturnType<typeof plainParts> } | null = null
+
+function plainPartsOf(sheet: Element, width: number, height: number) {
+  const image = sheet.querySelector('img')
+  if (!image?.complete || !image.naturalWidth || !width || !height) return null
+  const key = `${image.src} ${width} ${height}`
+  if (looked?.key !== key) looked = { key, plain: plainParts(image, width, height) }
+  return looked.plain
+}
+
+/**
+ * Puts each number where it covers no word, no other mark and no other number: inside its
+ * box if that is large enough, else as near to it as there is a free place, in its line or
+ * above or below it. The list next to the page has every number, so one without room is
+ * left out here.
  */
 function arrange(marks: Element) {
   const sheet = marks.getBoundingClientRect()
-  const all = <T extends Element>(selector: string) => [...marks.querySelectorAll<T>(selector)]
-  const taken = all('.letters, .mark:not([data-open]) > .mark-number').map((element) =>
-    element.getBoundingClientRect(),
+  // Behind a page to read nothing has a size. It is arranged again when it comes back.
+  if (!sheet.width) return
+  const plain = plainPartsOf(
+    marks.parentElement!,
+    Math.round(sheet.width),
+    Math.round(sheet.height),
   )
-  for (const number of all<HTMLElement>('.mark > .mark-number')) {
-    const mark = number.parentElement!
-    number.style.cssText = ''
-    if (!('open' in mark.dataset)) continue
-    const box = mark.getBoundingClientRect()
+  const all = <T extends Element>(selector: string) => [...marks.querySelectorAll<T>(selector)]
+  const boxes = all('.mark').map((mark) => ({ mark, area: mark.getBoundingClientRect() }))
+  const words = all('.letters').map((word) => word.getBoundingClientRect())
+  const numbers = all<HTMLElement>('.mark > .mark-number').map((number) => {
     const { width, height } = number.getBoundingClientRect()
-    const line = Math.max(sheet.top, box.top + (box.height - height) / 2)
-    const places = [new DOMRect(box.left - GAP, box.top - GAP - height, width, height)]
-    const step = width + 2
-    for (let x = box.left - GAP - width; x >= sheet.left; x -= step)
-      places.push(new DOMRect(x, line, width, height))
-    for (let x = box.right + GAP; x + width <= sheet.right; x += step)
-      places.push(new DOMRect(x, line, width, height))
-    const free = places.find(
-      (place) =>
-        place.left >= sheet.left &&
-        place.right <= sheet.right &&
-        place.top >= sheet.top &&
-        !taken.some(
-          (other) =>
-            place.left < other.right &&
-            other.left < place.right &&
-            place.top < other.bottom &&
-            other.top < place.bottom,
-        ),
-    )
-    // The list next to the page has every number, so one without room can be left out.
-    if (!free) {
-      number.style.visibility = 'hidden'
-      continue
-    }
+    return { number, width, height, box: number.parentElement!.getBoundingClientRect() }
+  })
+  const taken: DOMRect[] = []
+  const meet = (a: DOMRect, b: DOMRect) =>
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+  for (const { number, width, height, box } of numbers) {
+    const mark = number.parentElement
+    const isFree = (place: DOMRect) =>
+      place.left >= sheet.left &&
+      place.right <= sheet.right &&
+      place.top >= sheet.top &&
+      place.bottom <= sheet.bottom &&
+      !taken.some((other) => meet(place, other)) &&
+      !words.some((other) => meet(place, other)) &&
+      !boxes.some((other) => other.mark !== mark && meet(place, other.area)) &&
+      (plain?.(
+        place.left - sheet.left - AWAY,
+        place.top - sheet.top - 1,
+        place.right - sheet.left + AWAY,
+        place.bottom - sheet.top + 1,
+      ) ??
+        true)
+    const free = nearby(box, sheet, width, height).find(isFree)
+    number.style.visibility = free ? '' : 'hidden'
+    if (!free) continue
     number.style.left = `${free.left - box.left}px`
     number.style.top = `${free.top - box.top}px`
     taken.push(free)
   }
+}
+
+/** Places for a number, the nearest first. */
+function nearby(box: DOMRect, sheet: DOMRect, width: number, height: number) {
+  const places: DOMRect[] = []
+  const add = (x: number, y: number) => places.push(new DOMRect(x, y, width, height))
+  const middle = box.top + (box.height - height) / 2
+  if (box.height >= height + 4 && box.width >= width + 10) add(box.left + 5, middle)
+  const beside: { x: number; far: number }[] = []
+  const step = Math.max(width / 4, 1)
+  for (let far = GAP; far < sheet.width; far += step) {
+    if (box.left - far - width >= sheet.left) beside.push({ x: box.left - far - width, far })
+    if (box.right + far + width <= sheet.right) beside.push({ x: box.right + far, far })
+  }
+  // A little up or down as well, because the free strip between two lines can be there.
+  const shifts = [0, -height / 4, height / 4]
+  const near = beside.filter(({ far }) => far <= width * 2)
+  for (const { x } of near) for (const shift of shifts) add(x, middle + shift)
+  for (let x = box.left; x + width <= Math.max(box.right, box.left + width); x += step) {
+    add(x, box.top - GAP - height)
+    add(x, box.bottom + GAP)
+  }
+  for (const { x, far } of beside)
+    if (far > width * 2) for (const shift of shifts) add(x, middle + shift)
+  return places
 }
