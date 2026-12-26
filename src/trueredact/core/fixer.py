@@ -58,6 +58,7 @@ from .models import (
     Finding,
     ImageBox,
     PageContent,
+    ShapeObject,
     TextSpan,
     Verdict,
 )
@@ -73,6 +74,9 @@ _PIXEL_STEP = 32
 """Grey steps out of 255. Rewritten numbers move an edge by a hair at most."""
 
 _STRAY_PIXELS = 6
+
+_SOLID = 0.99
+"""Opacity from which nothing shows through a cover."""
 
 _SAVE = {"garbage": 1, "deflate": True, "encryption": pymupdf.PDF_ENCRYPT_KEEP}
 """A full rewrite without anything that is no longer used, old versions included.
@@ -440,7 +444,8 @@ def _clean_page(
     page = doc[number]
     glyphs = _every_glyph(page)
     place = _places(painted_glyphs(page), glyphs)
-    leaks = _leaks(page, extract_page(page, number + 1))
+    content = extract_page(page, number + 1)
+    leaks = _leaks(page, content)
     findings = _completed(findings, [*kept, *others], leaks)
     reported = {
         n if f.code == "hidden_layer" else place[n]
@@ -469,6 +474,8 @@ def _clean_page(
             # Nobody could see the letters of a copy, so nothing may look different there
             looks += [glyphs[n].box for n in wide]
             looks += [span.bbox for span in finding.covered]
+    under = _under_covers(content, findings.values())
+    numbers |= _widen(glyphs, {place[n] for n in under} - reported)
     _prepare(doc, page)
     page = doc.reload_page(page)
     described = _descriptions(doc, page)
@@ -497,6 +504,58 @@ def _clean_page(
     looks += blank + painted
     return _Changed(
         numbers, looks, hidden - numbers, reported, silent, objects, nameless
+    )
+
+
+class _Bands:
+    """Boxes by their height on the page, so that a letter is compared with the few
+    beside it and not with all of a page full of covers."""
+
+    def __init__(self, items: Iterable[tuple[BBox, object]]) -> None:
+        self._bands: dict[int, list] = defaultdict(list)
+        for box, item in items:
+            for band in range(self._band(box[1] - 1), self._band(box[3] + 1) + 1):
+                self._bands[band].append(item)
+
+    @staticmethod
+    def _band(y: float) -> int:
+        return int(min(max(y, -1000.0), 20_000.0) // 20)
+
+    def at(self, y: float) -> list:
+        return self._bands.get(self._band(y), [])
+
+
+def _under_covers(content: PageContent, findings: Iterable[Finding]) -> set[int]:
+    """Numbers of all glyphs painted before a solid cover of these findings and wholly
+    inside it. A finding leaves out those that look like harmless copies, such as the
+    EUR of an old price below the new one. Nothing on the page may look different
+    without them, and the caller checks that."""
+    boxes = {box for f in findings for box in f.covers}
+    solid = _Bands(
+        (shape.bbox, shape)
+        for shape in content.shapes
+        if shape.bbox in boxes
+        and (shape.alpha is None or shape.alpha >= _SOLID)
+        and shape.blend == "Normal"
+    )
+    return {
+        n
+        for span in content.spans
+        for char in span.chars
+        for shape in solid.at(char.bbox[1])
+        if span.paint_order < shape.paint_order and _is_inside(char.bbox, shape)
+        for n in char.glyphs
+    }
+
+
+def _is_inside(box: BBox, shape: ShapeObject) -> bool:
+    x0, y0, x1, y1 = box
+    return all(
+        shape.paints(x, y)
+        for x, y in (
+            *((x0, y0), (x1, y0), (x0, y1), (x1, y1)),
+            ((x0 + x1) / 2, (y0 + y1) / 2),
+        )
     )
 
 
@@ -906,9 +965,13 @@ def readable_text(spans: Iterable[TextSpan], findings: list[Finding]) -> str:
 
 def _painted_text(page: pymupdf.Page) -> str:
     """All letters of a page or drawing in paint order, hidden ones included."""
+    return _in_lines(_every_glyph(page))
+
+
+def _in_lines(glyphs: list[Glyph]) -> str:
     parts = []
     last = None
-    for glyph in _every_glyph(page):
+    for glyph in glyphs:
         if last is not None:
             across, down = (
                 b - a for a, b in zip(last.origin, glyph.origin, strict=True)
@@ -976,6 +1039,51 @@ def _copies(
                 found = [view.letters[i][0] for i in view.inside(places)]
                 copies.append(_Copy(secret, number, secret.letters, found))
     return seen, [copy for copy in copies if copy.secret not in seen]
+
+
+def _still_readable(
+    doc: pymupdf.Document,
+    secrets: list[Secret],
+    texts: dict[int, str],
+    reported: dict[int, set[int]],
+    readable: dict[int, str],
+) -> list[dict]:
+    """Removed words that a reader can still see, as they are shown, with the numbers
+    of the pages. A word is left out on pages that have the whole phrase, and where it
+    is an ordinary one: written small and without digits, or elsewhere in the document
+    mostly written small, such as The."""
+    pages: dict[Secret, list[int]] = defaultdict(list)
+    shown: dict[Secret, str] = {}
+    for number, text in sorted(texts.items()):
+        asked = found_in(secrets, [text])
+        if not asked:
+            continue
+        view = _View(doc, doc[number], reported[number])
+        for secret, _, places in matches(asked, [view.text], whole_words=True):
+            here = " ".join(view.text[places[0][0] : places[-1][1]].split())
+            if (
+                number + 1 not in pages[secret]
+                and not (secret.single and here.islower() and here.isalpha())
+                and view.shows(places)
+            ):
+                pages[secret].append(number + 1)
+                shown.setdefault(secret, here)
+    small = Counter[str]()
+    large = Counter[str]()
+    for word in re.findall(r"[^\W\d_]+", " ".join(readable.values())):
+        (small if word.islower() else large)[word.casefold()] += 1
+    told: list[dict] = []
+    whole: list[Secret] = []
+    for secret in sorted(shown, key=lambda s: (s.single, -len(s.letters))):
+        text = shown[secret]
+        if secret.single and small[text.casefold()] > large[text.casefold()]:
+            continue
+        with_it = {p for w in whole if secret.letters in w.letters for p in pages[w]}
+        left = [page for page in pages[secret] if page not in with_it]
+        if left:
+            told.append({"text": text, "pages": left})
+        whole.append(secret)
+    return told
 
 
 class _View:
@@ -1300,6 +1408,47 @@ def _same_letters(before: list[Glyph], removed: set[int], after: list[Glyph]) ->
     )
 
 
+def _left_below(page: pymupdf.Page, findings: list[Finding]) -> set[int]:
+    """Numbers of the letters that are still under a plain solid cover. Asks MuPDF's
+    list of paint operations and nothing the removal has used."""
+    boxes = _Bands(
+        (f.shape.bbox, f.shape.bbox)
+        for f in findings
+        if f.shape is not None
+        and f.shape.region is None
+        and not f.shape.clips
+        and f.shape.blend == "Normal"
+        and (f.shape.alpha is None or f.shape.alpha >= _SOLID)
+    )
+    covers = _Bands(
+        (box, (order, *box))
+        for order, (kind, box, *_) in enumerate(page.get_bboxlog())
+        if kind == "fill-path"
+        and any(
+            max(abs(a - b) for a, b in zip(box, known, strict=True)) < 0.5
+            for known in boxes.at(box[1])
+        )
+    )
+    left: set[int] = set()
+    number = 0
+    for span in page.get_texttrace():
+        level = abs(span["dir"][0]) > 0.7
+        for text, char in _glyphs(span["chars"]):
+            x0, y0, x1, y1 = char[3]
+            # A font box is taller than its letter, but not wider
+            if level:
+                y0, y1 = y0 + 0.3 * (y1 - y0), y1 - 0.3 * (y1 - y0)
+            else:
+                x0, x1 = x0 + 0.3 * (x1 - x0), x1 - 0.3 * (x1 - x0)
+            if text.strip() and any(
+                order > span["seqno"] and (a <= x0 and b <= y0 and x1 <= c and y1 <= d)
+                for order, a, b, c, d in covers.at(y0)
+            ):
+                left.add(number)
+            number += 1
+    return left
+
+
 def _same_picture(
     before: pymupdf.Page, after: pymupdf.Page, allowed: list[BBox]
 ) -> bool:
@@ -1530,7 +1679,7 @@ def _attempt(
                     if not all(span.text in known for span in finding.covered):
                         failed |= here or set(todo)
             line = "".join(glyph.text for glyph in now)
-            texts[number] = f"{line}\n{line[::-1]}"
+            texts[number] = f"{line}\n{line[::-1]}\n{_in_lines(now)}"
             reported[number] = _glyphs_of([*manual.values(), *job.others], number)
             if change:
                 stay = [n for n in range(len(old)) if n not in gone]
@@ -1545,6 +1694,9 @@ def _attempt(
                     for n in c.glyphs
                 ):
                     failed |= here
+                fixed = [f for name, f in pages[number].items() if name in todo]
+                if _left_below(after[number], fixed) - reported[number]:
+                    failed |= here
         if failed:
             raise _CannotFix(failed)
         if marks_left:
@@ -1553,6 +1705,10 @@ def _attempt(
             copy.notes.append("signature")
         left = _hide_elsewhere(after, list(secrets), _contents(after), change=False)
         job.progress.step()
+        said = {s for f in todo.values() for s in _said(f)}
+        copy.elsewhere = _still_readable(
+            after, [s for s in job.seen if s in said], texts, reported, job.texts
+        )
         seen, copies = _copies(
             after, list(secrets), texts, reported.__getitem__, job.progress
         )

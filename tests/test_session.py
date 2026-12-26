@@ -288,7 +288,10 @@ def test_a_fix_tells_how_far_it_is():
     calls = []
     answer = open_session(doc.tobytes()).fix([], lambda *step: calls.append(step))
     assert answer["ok"]
-    assert (answer["reason_code"], answer["elsewhere"]) == ("", [])
+    assert (answer["reason_code"], answer["elsewhere"]) == (
+        "",
+        [{"text": fx.SECRET, "pages": [3, 5, 7]}],
+    )
     done = [d for d, _ in calls]
     assert done == list(range(1, len(calls) + 1))
     assert calls[-1][0] == calls[-1][1], "it ends at the end"

@@ -376,8 +376,9 @@ def test_an_old_number_goes_and_the_new_one_at_the_same_place_stays():
         "BT /helv 12 Tf 50 240 Td (Total 5) Tj ET 1 g 0 0 400 300 re f "
         "0 g BT /helv 12 Tf 50 240 Td (Total 7) Tj ET"
     )
-    # The covered word Total was painted again at the same place, so it is no secret
-    assert text(check(data)) == "Total Total 7"
+    # The covered word Total was painted again at the same place. It is no secret, but
+    # nobody expects letters below a box that was fixed
+    assert text(check(data)) == "Total 7"
 
 
 def test_a_name_painted_twice_to_look_bold_goes_twice():
