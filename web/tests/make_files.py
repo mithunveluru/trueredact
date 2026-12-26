@@ -104,6 +104,108 @@ def _uncovered_too() -> bytes:
     return doc.tobytes()
 
 
+NAME = "Harriet Lindqvist"
+
+
+def _contract(name: str = NAME, color: tuple = BLACK) -> pymupdf.Document:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Employment contract", fontsize=20)
+    for line, text in enumerate(
+        [
+            "This contract is made between Corvane Ltd and the employee named below.",
+            "Employee:",
+            "Yearly pay: 84,500 euros",
+            "The employee starts on 1 March and works from the Leeds office.",
+            "Either side may end this contract with three months of notice.",
+        ]
+    ):
+        page.insert_text((72, 140 + line * 28), text, fontsize=12)
+    page.insert_text((132, 168), name, fontsize=12, color=color)
+    return doc
+
+
+def _white_text() -> bytes:
+    """A name in the colour of the paper. Nothing lies over it."""
+    return _contract(color=(1, 1, 1)).tobytes()
+
+
+def _name_box(fill: tuple = BLACK, text: str = NAME) -> pymupdf.Document:
+    doc = _contract()
+    for area in doc[0].search_for(text):
+        doc[0].draw_rect(area + (-1, -1, 1, 1), color=None, fill=fill)
+    return doc
+
+
+def _picture_over_name() -> bytes:
+    doc = _contract()
+    dark = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 8))
+    dark.clear_with(40)
+    doc[0].insert_image(doc[0].search_for(NAME)[0], pixmap=dark, keep_proportion=False)
+    return doc.tobytes()
+
+
+def _black_highlight() -> bytes:
+    doc = _contract()
+    page = doc[0]
+    mark = page.add_highlight_annot(page.search_for(NAME))
+    mark.set_colors(stroke=BLACK)
+    mark.update()
+    return doc.tobytes()
+
+
+def _two_boxes() -> bytes:
+    """Two boxes on lines so close that a number on one reaches the other on a phone."""
+    doc = _name_box()
+    for area in doc[0].search_for("84,500 euros"):
+        doc[0].draw_rect(area + (-1, -1, 1, 1), color=None, fill=BLACK)
+    return doc.tobytes()
+
+
+def _name_in_title() -> bytes:
+    doc = _name_box()
+    doc.set_metadata({"title": f"Contract {NAME}"})
+    return doc.tobytes()
+
+
+def _open_too(names: int, leaks: int = 0, scan: bool = False) -> bytes:
+    """Names under boxes that also stand in plain sight on the same page, in capitals."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    people = [f"Person{chr(65 + i)} Lindqvist{chr(65 + i)}" for i in range(names)]
+    secret = [f"Secret{chr(65 + i)} Okafor{chr(65 + i)}" for i in range(leaks)]
+    for line, name in enumerate(people + secret):
+        y = 80 + line * 24
+        page.insert_text((60, y), name, fontsize=12)
+        page.draw_rect((58, y - 12, 230, y + 4), color=None, fill=BLACK)
+        if name in people:
+            page.insert_text((300, y), f"Signed: {name.upper()}", fontsize=12)
+    if scan:
+        doc.insert_pdf(pymupdf.open(stream=_scanned()))
+    return doc.tobytes()
+
+
+def _scan_with_box(shown_again: bool) -> bytes:
+    """A scan with the words a scanner read, a box over the name, and a second page with
+    the same picture: in plain sight, or only among its resources."""
+    paper = _contract()
+    picture = paper[0].get_pixmap(dpi=100).tobytes("png")
+    doc = pymupdf.open()
+    page = doc.new_page()
+    scan = page.insert_image(page.rect, stream=picture)
+    page.insert_text((132, 168), NAME, fontsize=12, render_mode=3)
+    page.draw_rect(paper[0].search_for(NAME)[0] + (-1, -1, 1, 1), color=None, fill=BLACK)
+    second = doc.new_page()
+    second.insert_text((72, 90), "Second page", fontsize=12)
+    second.insert_image(pymupdf.Rect(72, 200, 372, 624), xref=scan)
+    if not shown_again:
+        for xref in second.get_contents():
+            data = doc.xref_stream(xref)
+            if b" Do" in data:
+                doc.update_stream(xref, b" ")
+    return doc.tobytes()
+
+
 def _cropped(pages: int) -> bytes:
     """A name above the visible part of each page, as print marks and notes often are."""
     doc = pymupdf.open()
@@ -136,6 +238,18 @@ EXTRA = {
     "label_under_box": _label_under_box,
     "box_at_the_edge": _box_at_the_edge,
     "tall_box": _tall_box,
+    "white_text": _white_text,
+    "picture_over_name": _picture_over_name,
+    "white_box": lambda: _name_box((1, 1, 1)).tobytes(),
+    "black_highlight": _black_highlight,
+    "two_boxes": _two_boxes,
+    "name_in_title": _name_in_title,
+    "scan_shown_twice": lambda: _scan_with_box(True),
+    "scan_still_named": lambda: _scan_with_box(False),
+    "open_too": lambda: _open_too(1),
+    "open_too_and_leak": lambda: _open_too(1, leaks=1),
+    "open_too_and_scan": lambda: _open_too(1, scan=True),
+    "open_too_8": lambda: _open_too(8),
 }
 
 
@@ -159,11 +273,24 @@ def main(out: Path, max_pages: int, max_bytes: int) -> None:
         result = answer(data, max_pages, max_bytes)
         (out / f"{name}.json").write_text(json.dumps(result), encoding="utf-8")
 
+    # What the native engine says about a fixed copy of a scan, and which pages still show it
+    for name, shows in {"scan_shown_twice": [2], "scan_still_named": []}.items():
+        session = Session(files[name], max_pages=max_pages, max_bytes=max_bytes)
+        for page in range(1, session.info()["page_count"] + 1):
+            session.scan_page(page)
+        report = session.fix([])
+        del report["data"]
+        text = json.dumps(report | {"shows": shows})
+        (out / f"{name}.fix").write_text(text, encoding="utf-8")
+
     (out / "sixty_pages.pdf").write_bytes(_report(60))
     blank = pymupdf.open()
     for _ in range(max_pages + 1):
         blank.new_page()
     (out / "too_many_pages.pdf").write_bytes(blank.tobytes())
+    photo = pymupdf.open(stream=_report(1))[0].get_pixmap(dpi=50).tobytes("jpeg")
+    (out / "photo_named.pdf").write_bytes(photo)
+    (out / "letter.docx").write_bytes(b"PK\x03\x04 this is a word file")
     (out / "not_pdf.pdf").write_bytes(b"PK\x03\x04 this is a word file")
     (out / "damaged.pdf").write_bytes(b"%PDF-1.7\nnothing else")
     (out / "empty.pdf").write_bytes(b"")

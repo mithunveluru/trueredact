@@ -1064,6 +1064,12 @@ section[data-verdict='uncertain'] .evidence {
   border: 0;
 }
 
+/* There to be measured before it plays, but never to be seen on the new file. */
+.falling:not([data-playing]),
+.page-failed ~ .falling {
+  visibility: hidden;
+}
+
 .falling .peeled {
   animation: none;
 }
