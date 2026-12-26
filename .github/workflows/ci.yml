@@ -180,7 +180,9 @@ jobs:
           name: web-window
           path: src/trueredact/app
       # The wheel is made from the source package, so this checks both
-      - run: pip install build && python -m build
+      - run: |
+          pip install --require-hashes -r .github/build-tools.txt
+          python -m build --no-isolation
         env:
           SOURCE_DATE_EPOCH: 1767225600
       - id: hash
