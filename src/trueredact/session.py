@@ -8,9 +8,10 @@ import pymupdf
 
 from .core.detector import detect_page
 from .core.extractor import extract_page, read_letters
-from .core.fixer import make_fixed_copy, readable_text
+from .core.fixer import FixedCopy, make_fixed_copy, readable_text
 from .core.loader import LoadError, load_bytes
 from .core.models import Finding, Verdict
+from .core.workload import TOO_MUCH, too_much
 
 SCHEMA = 2
 
@@ -41,6 +42,7 @@ class Session:
         self._found: dict[str, Finding] = {}
         self._readable: dict[int, str] = {}
         self._saw_pictures = False
+        self._too_much: dict[int, bool] = {}
 
     def info(self) -> dict:
         pages = []
@@ -59,8 +61,14 @@ class Session:
             loaded = self._doc.load_page(page - 1)
             content = extract_page(loaded, page)
             self._saw_pictures = self._saw_pictures or bool(content.images)
-            found = [f for f in detect_page(content) if f.verdict is not Verdict.CLEAN]
-            findings = [_finding_to_dict(f, loaded) for f in found]
+            self._too_much[page] = content.error == TOO_MUCH
+            if self._too_much[page]:
+                found, findings = [], [_whole_page(page, "limit", TOO_MUCH)]
+            else:
+                found = [
+                    f for f in detect_page(content) if f.verdict is not Verdict.CLEAN
+                ]
+                findings = [_finding_to_dict(f, loaded) for f in found]
             if not content.skimmed:
                 self._readable[page] = readable_text(content.spans, found)
         except Exception as exc:  # noqa: BLE001 - one bad page must not hide the others
@@ -119,10 +127,16 @@ class Session:
         }
         others = [f for name, f in self._found.items() if name not in wanted]
         damaged = {f["page"] for f in entries.values() if f["code"] == "unreadable"}
-        if wanted:
-            self._read_other_pages()
-        texts = {page - 1: text for page, text in self._readable.items()}
-        copy = make_fixed_copy(self._data, wanted, others, texts, damaged)
+        if any(self._too_much.values()):
+            # Every page of a new file is compared with the original
+            copy = FixedCopy(
+                manual=list(wanted), leak_left=bool(wanted), reason=TOO_MUCH
+            )
+        else:
+            if wanted:
+                self._read_other_pages()
+            texts = {page - 1: text for page, text in self._readable.items()}
+            copy = make_fixed_copy(self._data, wanted, others, texts, damaged)
         # A page that could not even be opened has a finding but nothing to remove
         copy.manual += [name for name in entries if name in chosen - wanted.keys()]
         return {
@@ -160,6 +174,13 @@ class Session:
         pixels = rect.width * rect.height * scale * scale
         if pixels > _MAX_RENDER_PIXELS:
             scale *= (_MAX_RENDER_PIXELS / pixels) ** 0.5
+        if page not in self._too_much:
+            self._too_much[page] = too_much(loaded)
+        if self._too_much[page]:
+            size = (max(int(side * scale), 1) for side in (rect.width, rect.height))
+            plain = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, *size), False)
+            plain.clear_with(235)
+            return plain.tobytes("png")
         return loaded.get_pixmap(
             matrix=pymupdf.Matrix(scale, scale), alpha=False
         ).tobytes("png")

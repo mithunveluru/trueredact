@@ -1,11 +1,14 @@
 """The contract every interface builds on: plain data, one page at a time."""
 
 import json
+import time
 
 import pymupdf
 import pytest
 from fixtures import generate_fixtures as fx
 
+from trueredact.core.extractor import extract_document
+from trueredact.core.workload import too_much
 from trueredact.session import EngineError, Session
 
 LIMITS = {"max_pages": 50, "max_bytes": 5_000_000}
@@ -173,3 +176,102 @@ def test_a_page_with_only_a_picture_is_uncertain():
     result = scan(doc.tobytes())
     assert [f["code"] for f in result["findings"]] == ["no_text"]
     assert result["not_checked"][0] == "pictures"
+
+
+# ----------------------------------------------------- pages with too much on them
+
+
+def heavy(content, drawings=()):
+    """A covered name on page 1 and this content on page 2. Every drawing can paint the
+    next one, which it calls /X."""
+    doc = pymupdf.open("pdf", fx.fake_redacted())
+    page = doc.new_page(width=400, height=300)
+    numbers = [doc.get_new_xref() for _ in drawings]
+    for i, stream in enumerate(drawings):
+        below = f"/XObject<</X {numbers[i + 1]} 0 R>>" if stream != drawings[-1] else ""
+        doc.update_object(
+            numbers[i],
+            "<</Type/XObject/Subtype/Form/BBox[0 0 400 300]/PatternType 1/PaintType 1"
+            f"/TilingType 1/XStep 400/YStep 300/Resources<<{below}>>>>",
+        )
+        doc.update_stream(numbers[i], stream)
+    contents = doc.get_new_xref()
+    doc.update_object(contents, "<<>>")
+    doc.update_stream(contents, content)
+    doc.xref_set_key(page.xref, "Contents", f"{contents} 0 R")
+    if numbers:
+        first = f"<</X {numbers[0]} 0 R>>"
+        doc.xref_set_key(
+            page.xref,
+            "Resources",
+            f"<</XObject{first}/Pattern{first}/ExtGState<</X<</SMask"
+            f"<</S/Luminosity/G {numbers[0]} 0 R>>>>>>>>",
+        )
+    return doc.tobytes(deflate=True)
+
+
+BOX = b"9 9 9 9 re f "
+NESTED = [b"/X Do " * 10 + b"% " + bytes([65 + i]) for i in range(10)] + [BOX]
+HEAVY = {
+    "nested": (b"/X Do", NESTED),
+    "a comment between": (b"/X % /Y\n Do", NESTED),
+    "after a picture that looks like text": (b"BI /W 1 ID ( EI /X Do )", NESTED),
+    "in a pattern": (b"/Pattern cs /X scn 0 0 90 90 re f", NESTED),
+    "in a mask": (b"/X gs 0 0 90 90 re f", NESTED),
+    "a chain": (b"/X Do", [b"/X Do %" + b"x" * i for i in range(60)] + [BOX]),
+    "rectangles": (BOX * 400_000, ()),
+    "letters": (b"BT 9 9 Td (" + b"abcdefg " * 300_000 + b") Tj ET", ()),
+}
+
+
+@pytest.mark.parametrize("case", HEAVY)
+def test_a_page_with_far_too_much_is_not_started(case):
+    data = heavy(*HEAVY[case])
+    assert len(data) < 60_000
+    session = Session(data, max_pages=9, max_bytes=10_000_000)
+    started = time.process_time()
+    assert session.scan_page(1)["verdict"] == "leak"
+    page = session.scan_page(2)
+    assert (page["verdict"], page["findings"][0]["code"]) == ("uncertain", "limit")
+    answer = session.fix([])
+    assert (answer["ok"], answer["data"], answer["manual"]) == (False, None, ["p1-1"])
+    assert "too much" in answer["reason"]
+    assert session.render(2, 300).startswith(b"\x89PNG")
+    assert Session(data, max_pages=9, max_bytes=10_000_000).render(2, 300)
+    assert time.process_time() - started < 5
+    content = extract_document(pymupdf.open("pdf", data))[1]
+    assert content.error, "the command line does not call it clean either"
+
+
+def test_a_busy_page_is_still_read():
+    """Twice as much as on the largest official page we know, and a shared drawing."""
+    data = heavy(BOX * 20_000 + b"/X Do " * 2_000, [BOX * 5 + b"BT ET"])
+    session = Session(data, max_pages=9, max_bytes=10_000_000)
+    assert session.scan_page(2)["findings"] == []
+
+
+def test_a_broken_drawing_nobody_paints_changes_nothing():
+    doc = pymupdf.open("pdf", heavy(b"9 9 9 9 re f", [BOX]))
+    form = next(
+        x
+        for x in range(1, doc.xref_length())
+        if doc.xref_get_key(x, "Subtype")[1] == "/Form"
+    )
+    doc.update_stream(form, b"\x01\x02 broken", compress=False)
+    doc.xref_set_key(form, "Filter", "/FlateDecode")
+    session = Session(doc.tobytes(), max_pages=9, max_bytes=10_000_000)
+    assert session.scan_page(2)["findings"] == []
+
+
+def test_counting_takes_time_with_the_size_of_the_file():
+    def cost(count):
+        page = pymupdf.open("pdf", heavy(BOX * count + b"/X Do", [b"/X Do " * count]))[
+            1
+        ]
+        started = time.process_time()
+        for _ in range(3):
+            too_much(page)
+        return time.process_time() - started
+
+    small = min(cost(20_000) for _ in range(2))
+    assert cost(80_000) < 6 * small + 0.2

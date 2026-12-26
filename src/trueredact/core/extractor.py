@@ -57,6 +57,7 @@ from .detector import is_light, may_hide
 from .geometry import BBox, Point, Region, area, intersect, union
 from .models import Char, Color, ImageBox, PageContent, ShapeObject, TextSpan
 from .pixels import PagePixels
+from .workload import TOO_MUCH, too_much
 
 _MAX_UNICODE = 0x10FFFF
 
@@ -897,6 +898,8 @@ def _same_char(char: Char) -> tuple:
 
 
 def page_images(page: pymupdf.Page) -> list[ImageBox]:
+    if too_much(page):
+        return []
     return _images(page, page.get_bboxlog())
 
 
@@ -937,6 +940,8 @@ def extract_page(page: pymupdf.Page, page_number: int) -> PageContent:
     MuPDF surfaces malformed-stream failures as several unrelated exception types.
     """
     try:
+        if too_much(page):
+            return PageContent(page_number=page_number, error=TOO_MUCH)
         with _mupdf_errors() as errors:
             trace = page.get_texttrace()
             spans = tuple(_spans(trace))
