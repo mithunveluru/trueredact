@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import CACHE, fixed, public, run
-from .sets import FROZEN, SETS, fingerprint
+from .sets import FROZEN, LOCKED, SETS, fingerprint
 
 HERE = Path(__file__).parent
 
@@ -52,7 +52,7 @@ def stale(name):
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m survey", description=__doc__)
-    parser.add_argument("--set", choices=[*SETS, "both"], default="both")
+    parser.add_argument("--set", choices=[*SETS, "locked", "both"], default="both")
     parser.add_argument(
         "--public", action="store_true", help="official documents instead"
     )
@@ -66,19 +66,27 @@ def main():
     parser.add_argument(
         "--final-run",
         action="store_true",
-        help="allow the one run of the final set, after the engine is done",
+        help="allow the one run of the final or the locked set, after the engine is done",
     )
     parser.add_argument(
         "--fix",
         action="store_true",
-        help="fix every leak of the tuning set and check the new files",
+        help="fix every leak of the tuning or locked set and check the new files",
     )
     args = parser.parse_args()
     if args.set == "final" and not args.final_run:
         parser.error("the final set is for one final run, add --final-run to do it")
     if args.set == "final" and (args.rebuild or args.show or args.fix):
         parser.error("the final set is frozen and only gives totals")
+    if args.set == "locked" and not args.final_run:
+        parser.error("the locked set is for one run, add --final-run to do it")
+    if args.set == "locked" and args.rebuild:
+        parser.error("the locked set is sealed and never built again")
     CACHE.mkdir(parents=True, exist_ok=True)
+    if args.set == "locked" and args.fix:
+        return fixed.run_fixes(CACHE / "locked", args.src, LOCKED)
+    if args.set == "locked":
+        return run.run_locked(CACHE / "locked", args.src, LOCKED)
     if args.public:
         return public.run_public(args.src)
     names = ["tuning", "holdout"] if args.set == "both" else [args.set]

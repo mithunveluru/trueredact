@@ -37,6 +37,18 @@ def freeze(folder):
     return digest(frozen)
 
 
+def sealed_cases(folder, seal):
+    """The cases of the locked set. Stops when an answer or a file has changed."""
+    cases = json.loads((folder / "manifest.json").read_text())["cases"]
+    if digest(cases) != seal:
+        raise SystemExit(
+            "The answers of the locked set do not match their seal. Stopped."
+        )
+    if {c["file"]: c.get("sha256") for c in cases} != hashes(folder, cases):
+        raise SystemExit("Files of the locked set changed after the freeze. Stopped.")
+    return cases
+
+
 def frozen_cases(folder, cases, sealed):
     """The cases with the answers as first frozen. Stops when the seal is broken."""
     path = folder / "frozen.json"

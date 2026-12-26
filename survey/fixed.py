@@ -12,8 +12,9 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from . import rawtext
+from .freeze import sealed_cases
 from .place import flat, words
-from .run import LIMITS, WORKERS, shared, table, use_source
+from .run import LIMITS, WORKERS, note, shared, table, use_source
 
 DONE, HAND, NOTHING, CRASH = "fixed", "manual spot", "no new file", "crashed"
 PROBLEMS = ["hidden text left", "other text changed", "page looks different", "old version left"]  # fmt: skip
@@ -136,7 +137,7 @@ def inspect(case, before, after):
     upright = "cropped" not in case["why"] and "turned" not in case["why"]
     if (
         upright
-        and case["style"] == "scan with text layer"
+        and case["style"] in ("scan with text layer", "scan with recognised text")
         and scan_shows(after, case["place"][0])
     ):
         problems.append(PROBLEMS[0])
@@ -245,8 +246,13 @@ def run_attacks(folder, src):
         )
 
 
-def run_fixes(folder, src):
-    cases = json.loads((folder / "manifest.json").read_text())["cases"]
+def run_fixes(folder, src, seal=None):
+    """With a seal the set is the locked one, and the totals also go to the run log."""
+    if seal:
+        cases = sealed_cases(folder, seal)
+        note(f"{folder.name} fixed copies, start")
+    else:
+        cases = json.loads((folder / "manifest.json").read_text())["cases"]
     leaks = [c for c in cases if c["verdict"] == "leak"]
     with ProcessPoolExecutor(WORKERS, initializer=use_source, initargs=(src,)) as pool:
         rows = list(
@@ -286,3 +292,9 @@ def run_fixes(folder, src):
     path = folder.parent / f"fixes-{folder.name}.json"
     path.write_text(json.dumps(rows, ensure_ascii=False, indent=1))
     print(f"\nDetails in {path}")
+    if seal:
+        found = Counter(p for r in rows for p in r["problems"])
+        good = sum(not r["problems"] for r in made)
+        parts = [f"{k} {count[k]}" for k in (DONE, HAND, NOTHING, CRASH)]
+        parts += [f"no problem {good}", *(f"{p} {found[p]}" for p in PROBLEMS)]
+        note(f"{folder.name} fixed copies, end, {len(leaks)} leaks: {', '.join(parts)}")

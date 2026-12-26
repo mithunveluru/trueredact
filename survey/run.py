@@ -2,17 +2,21 @@
 
 import json
 import re
+import subprocess
 import sys
 import time
 import unicodedata
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from .freeze import answers, frozen_cases
+from .freeze import answers, frozen_cases, sealed_cases
 
 WORKERS = 3
+LOG = Path(__file__).with_name("runs.txt")
+"""One line for every start and end of a run on the locked set, kept in git."""
 LIMITS = {"max_pages": 2000, "max_bytes": 200 * 1024 * 1024}
 
 # Outcome of one file, by what the right answer was.
@@ -70,6 +74,8 @@ def compare(found, wanted):
 
 
 def judge(case, answer):
+    if "error" in answer and case.get("code") == "damaged":
+        return RIGHT, f"error {answer['error']}"  # it says that it cannot read the page
     if "error" in answer:
         return (
             "missed" if case["verdict"] == "leak" else CAUTIOUS
@@ -231,3 +237,46 @@ def run_final(folder, src, sealed):
     for title, cases in versions:
         outcomes = [outcome_of(c, a) for c, a in zip(cases, found, strict=True)]
         report(title, outcomes, seconds, show=False)
+
+
+def note(line):
+    """Adds a line to the run log, with the date and the commit the engine is at."""
+    git = lambda *a: subprocess.run(
+        ["git", *a],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    commit = git("rev-parse", "--short", "HEAD")
+    if git("status", "--porcelain", "--", "../src"):
+        commit += " with uncommitted changes in src"
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    with LOG.open("a") as out:
+        out.write(f"{now}, {commit}, {line}\n")
+
+
+def totals(outcomes):
+    """All counts of a run in one line."""
+    parts = []
+    for verdict in ("leak", "clean", "uncertain"):
+        group = [o["outcome"] for o in outcomes if o["case"]["verdict"] == verdict]
+        counts = ", ".join(f"{k} {n}" for k, n in sorted(Counter(group).items()))
+        parts.append(f"{verdict} {len(group)} ({counts})")
+    return "; ".join(parts)
+
+
+def run_locked(folder, src, seal):
+    """The first run is the one that counts, so it tells and keeps everything."""
+    cases = sealed_cases(folder, seal)
+    if LOG.exists() and "locked, start" in LOG.read_text():
+        print("This set was started before. Only the first run counts, see runs.txt.")
+    note(f"locked, start, {len(cases)} files, engine from {src or 'this repository'}")
+    start = time.perf_counter()
+    found = ask(folder, cases, src)
+    outcomes = [outcome_of(c, a) for c, a in zip(cases, found, strict=True)]
+    path = folder.parent / "results-locked.json"
+    path.write_text(json.dumps(outcomes, ensure_ascii=False, indent=1))
+    note(f"locked, end, {totals(outcomes)}")
+    report("locked", outcomes, time.perf_counter() - start, show=True)
+    print(f"\nDetails in {path}, totals in {LOG}")
