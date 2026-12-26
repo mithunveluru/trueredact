@@ -10,6 +10,9 @@ Here the plain settings decide, formulas included. `Layers.by_notes` gives the o
 at the file, for a second opinion: notes and rules are followed, and formulas are not.
 Only the open document in memory changes, and `restore` puts everything back before it
 is saved.
+
+The scale of a page (`/UserUnit`) is put aside in the same way. MuPDF counts it in some
+places and PyMuPDF does not in others, so without it all of them mean the same place.
 """
 
 from collections.abc import Iterator
@@ -55,6 +58,10 @@ class Layers:
         """Can some viewers show other layers than most?"""
         self.disputed = False
         """Is it more than the notes alone, which few viewers follow?"""
+        for number in range(doc.page_count):
+            page = _mupdf.pdf_lookup_page_obj(self._pdf, number)
+            if _get(page, "UserUnit") is not None:
+                self._change(page, "UserUnit", plain=None, notes=None, all=None)
         count = _mupdf.pdf_count_layers(self._pdf)
         self._off = [
             i for i in range(count) if not _mupdf.pdf_layer_is_enabled(self._pdf, i)
