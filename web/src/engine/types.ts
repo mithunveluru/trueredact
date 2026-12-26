@@ -65,6 +65,8 @@ export interface DocumentInfo {
 /** Why there is no new file, if the spots in `manual` are not the reason. */
 export type ReasonCode = 'unsearchable_font' | 'unreadable_object' | 'too_heavy' | 'check_failed'
 
+export type LeftCode = 'uncovered' | 'ordinary' | 'undecided' | 'picture'
+
 export type NoteCode = 'signature' | 'marks_left'
 
 export interface FixReport {
@@ -77,6 +79,10 @@ export interface FixReport {
   reason_code: ReasonCode | ''
   /** Removed words that anyone can still read on other pages, because they are uncovered there. */
   elsewhere: { text: string; pages: number[] }[]
+  /** Pages that show the same picture again, with the hidden part uncovered. */
+  pictures: number[]
+  /** Why some of what was removed is still in the new file. "None left" is true only if empty. */
+  left: LeftCode[]
 }
 
 export interface FixResult extends FixReport {

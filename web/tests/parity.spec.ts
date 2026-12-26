@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { existsSync, readdirSync } from 'node:fs'
-import { answerOf, choose, FILES, pdf, recordAnswers, view } from './helpers'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { answerOf, checked, choose, FILES, pdf, primary, recordAnswers, view } from './helpers'
 
 test('the browser gives the same answer as the native engine for every file', async ({ page }) => {
   test.setTimeout(300_000)
@@ -28,3 +28,28 @@ test('the browser gives the same answer as the native engine for every file', as
     if (!native.problem) await expect(view(page, 'start')).toBeVisible()
   }
 })
+
+// The search for old pictures draws with a device of its own, which nothing else here uses.
+for (const name of ['scan_shown_twice', 'scan_still_named']) {
+  test(`the browser fixes a scan like the native engine: ${name}`, async ({ page }) => {
+    const { shows, ...native } = JSON.parse(readFileSync(`${FILES}/${name}.fix`, 'utf8')) as {
+      shows: number[]
+    }
+    await recordAnswers(page)
+    await page.goto('./')
+    await checked(page, pdf(name))
+    await page.evaluate(() => ((window as unknown as { answers: unknown[] }).answers = []))
+    await primary(page).click()
+    await expect(view(page, 'fixed')).toBeVisible()
+    const [answer] = await page.evaluate(
+      () => (window as unknown as { answers: { report: object }[] }).answers,
+    )
+    expect(answer!.report).toEqual(native)
+    expect(native).toMatchObject({ ok: true, pictures: shows })
+    await expect(page.locator('.elsewhere')).toHaveCount(shows.length)
+    await expect(page.locator('.fixed')).toHaveAttribute(
+      'data-verdict',
+      shows.length ? 'uncertain' : 'clean',
+    )
+  })
+}

@@ -191,7 +191,8 @@ export async function recordAnswers(page: Page) {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options)
         this.addEventListener('message', ({ data }: MessageEvent<{ value?: object }>) => {
-          if (data.value && 'schema' in data.value) store.answers.push(data.value)
+          if (data.value && ('schema' in data.value || 'report' in data.value))
+            store.answers.push(data.value)
         })
       }
     }

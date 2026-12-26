@@ -242,7 +242,7 @@ test('the fixed copy does not pass its checks', async ({ page }) => {
     `
 def _refuse(self, include, progress=None):
     checks = {"rescan": True, "text_gone": False, "neighbours_kept": True}
-    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": [], "notes": [], "elsewhere": [], "reason_code": ""}
+    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": [], "notes": [], "elsewhere": [], "pictures": [], "left": [], "reason_code": ""}
 Session.fix = _refuse`,
   )
   await page.goto('./')

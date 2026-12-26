@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import type { Copy, DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
-import { useI18n } from '../i18n'
+import { useI18n, type TextKey } from '../i18n'
 import { Falling } from '../motion/Falling'
 import { fixedName, saveFile } from './files'
 import { Letters, nameOf } from './Marks'
@@ -32,10 +32,19 @@ export function Fixed(props: {
   const leaks = left.some(({ finding }) => finding.verdict === 'leak')
   const spot = result.findings.find((f) => fix.removed.includes(f.id) && f.boxes.length > 0)
   const open = !!spot && props.shown.has(spot.id)
-  const elsewhere = fix.elsewhere.length > 0
+  const openWords = stillOpen(result.findings, fix)
+  const pictures = fix.pictures.length > 0
+  const elsewhere = openWords.length > 0 || pictures
+  const searched = (): TextKey => {
+    if (fix.left.includes('undecided') || fix.left.includes('picture'))
+      return 'fixed.check_gone_named'
+    return openWords.length > 0 || fix.left.length > 0
+      ? 'fixed.check_gone_elsewhere'
+      : 'fixed.check_gone'
+  }
   const checks = [
     fix.checks.rescan && t('fixed.check_rescan'),
-    fix.checks.text_gone && t(elsewhere ? 'fixed.check_gone_elsewhere' : 'fixed.check_gone'),
+    fix.checks.text_gone && t(searched()),
     fix.checks.neighbours_kept && t('fixed.check_kept'),
   ].filter((line) => line !== false)
 
@@ -61,13 +70,23 @@ export function Fixed(props: {
             ? plural('fixed.title_manual', fix.manual.length)
             : t(
                 elsewhere
-                  ? 'fixed.title_elsewhere'
+                  ? openWords.length > 0
+                    ? 'fixed.title_elsewhere'
+                    : 'fixed.title_picture'
                   : undecided
                     ? 'fixed.title_undecided'
                     : 'fixed.title',
               )}
         </h1>
-        {elsewhere && <Elsewhere words={fix.elsewhere} />}
+        {openWords.length > 0 && <Elsewhere words={openWords} />}
+        {pictures && (
+          <div className="elsewhere">
+            <p>{t('fixed.pictures')}</p>
+            <p className="item-where">
+              <Where pages={fix.pictures} />
+            </p>
+          </div>
+        )}
         <div className="lead">
           {partly ? (
             <p>{t('fixed.manual_body')}</p>
@@ -139,6 +158,7 @@ export function Fixed(props: {
           ))}
         </ul>
         <div className="small-print">
+          <p>{t('fixed.gaps')}</p>
           {fix.notes.map((code) => (
             <p key={code}>{t(`fixed.note.${code}`)}</p>
           ))}
@@ -162,22 +182,46 @@ export function Fixed(props: {
   )
 }
 
+type Words = FixResult['elsewhere'][number]
+
+/**
+ * Removed words that can still be read somewhere, each once. Words that were found open on
+ * their own page are always among them, whether the engine names them again or not.
+ */
+function stillOpen(findings: Finding[], { elsewhere, removed }: FixResult) {
+  const all = [...elsewhere]
+  for (const { id, code, text, page } of findings) {
+    if (code !== 'repeated' || !removed.includes(id)) continue
+    if (!all.some(({ pages }) => pages.includes(page))) all.push({ text, pages: [page] })
+  }
+  const plain = ({ text }: Words) => ` ${text.toLowerCase().split(/\s+/).join(' ').trim()} `
+  /** The longer words on the same pages already say it. */
+  const says = (one: Words, other: Words) =>
+    plain(one).includes(plain(other)) && other.pages.every((page) => one.pages.includes(page))
+  return all.filter(
+    (words, i) =>
+      !all.some((other, j) => j !== i && says(other, words) && (!says(words, other) || j < i)),
+  )
+}
+
 /** A name on every page of a long file needs no list of all of them. */
 const MOST_PAGES = 8
 
+function Where({ pages }: { pages: number[] }) {
+  const { t, list } = useI18n()
+  if (pages.length === 1) return t('list.page', { page: pages[0]! })
+  return t('list.pages', {
+    pages:
+      pages.length > MOST_PAGES
+        ? `${pages.slice(0, MOST_PAGES).join(', ')} …`
+        : list(pages.map(String)),
+  })
+}
+
 /** Removed words that stand in plain sight on other pages. */
 function Elsewhere({ words }: { words: FixResult['elsewhere'] }) {
-  const { t, list } = useI18n()
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
-  const where = (pages: number[]) =>
-    pages.length === 1
-      ? t('list.page', { page: pages[0]! })
-      : t('list.pages', {
-          pages:
-            pages.length > MOST_PAGES
-              ? `${pages.slice(0, MOST_PAGES).join(', ')} …`
-              : list(pages.map(String)),
-        })
   return (
     <div className="elsewhere">
       <p>{t('fixed.elsewhere')}</p>
@@ -200,7 +244,9 @@ function Elsewhere({ words }: { words: FixResult['elsewhere'] }) {
               ) : (
                 <span aria-hidden="true" className="masked-bar" />
               )}
-              <span className="item-where">{where(pages)}</span>
+              <span className="item-where">
+                <Where pages={pages} />
+              </span>
             </li>
           ))}
         </ul>

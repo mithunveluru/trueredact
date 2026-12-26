@@ -139,7 +139,7 @@ test('removed words that stand uncovered on another page are named', async ({ pa
   await expect(view(page, 'fixed')).toBeVisible()
   await expect(page.locator('main')).not.toContainText('The hidden text is gone')
   await expect(heading(page)).toHaveText(
-    'The boxes are fixed, but the same words can be read elsewhere',
+    'The hidden places are fixed, but the same words can be read elsewhere',
   )
   await expect(page.locator('.fixed')).toHaveAttribute('data-verdict', 'uncertain')
   await expect(page.getByText('These words also appear uncovered')).toBeVisible()
@@ -157,6 +157,62 @@ test('removed words that stand uncovered on another page are named', async ({ pa
   // The line about the search must not say that nothing is left.
   await expect(page.locator('.checks')).not.toContainText('none left')
   await expect(page.locator('.checks li')).toHaveCount(3)
+})
+
+test('a word is not listed again next to the words it is a part of', async ({ page }) => {
+  await breakEngine(
+    page,
+    answer(`report["elsewhere"] = [
+        {"text": "84,500", "pages": [3]},
+        {"text": "84,500 euros", "pages": [2, 3]},
+        {"text": "Euros", "pages": [3, 4]},
+        {"text": "500", "pages": [3]},
+        {"text": "84,500  EUROS", "pages": [3]},
+    ]`),
+  )
+  await page.goto('./')
+  await checked(page, 'public/example.pdf')
+  await primary(page).click()
+  await page.getByRole('button', { name: 'Show these words' }).click()
+  // "Euros" is also on a page of its own, and 500 is a number of its own.
+  await expect(page.locator('.elsewhere li')).toHaveText([
+    '84,500 eurosPages 2 and 3',
+    'EurosPages 3 and 4',
+    '500Page 3',
+  ])
+})
+
+test('"none left" is only said when it is true', async ({ page }) => {
+  const said = {
+    ordinary: ['found them only where they are uncovered', 'The hidden text is gone'],
+    undecided: ['only in the places named above', 'The readable places are fixed'],
+    picture: ['only in the places named above', 'the same picture shows them elsewhere'],
+  }
+  await breakEngine(
+    page,
+    `_codes = ${JSON.stringify(Object.keys(said))}` +
+      answer(`report["left"] = [_codes.pop(0)]
+    report["pictures"] = [2, 5] if report["left"] == ["picture"] else []`),
+  )
+  await page.goto('./')
+  for (const [code, [check, title]] of Object.entries(said)) {
+    // A place that was not removed is there when the engine says "undecided".
+    await checked(page, code === 'undecided' ? pdf('corrupt_middle_page') : 'public/example.pdf')
+    await primary(page).click()
+    await expect(heading(page)).toContainText(title!)
+    await expect(page.locator('.checks')).toContainText(check!)
+    await expect(page.locator('.checks')).not.toContainText('none left')
+    await expect(page.locator('.elsewhere')).toHaveCount(code === 'picture' ? 1 : 0)
+    await expect(page.locator('.fixed')).toHaveAttribute(
+      'data-verdict',
+      code === 'ordinary' ? 'clean' : 'uncertain',
+    )
+  }
+  await expect(page.locator('.elsewhere')).toHaveText(
+    'The same picture is shown again, with the hidden part uncovered. It was not changed there:Pages 2 and 5',
+  )
+  await inEveryLook(page, 'picture left')
+  await fitsInEveryLanguage(page, 'picture left')
 })
 
 test('the engine finds the words on the other page', async ({ page }) => {

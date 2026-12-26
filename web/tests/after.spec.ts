@@ -1,7 +1,7 @@
 // The picture under "After" is the file that was downloaded, and nothing else.
 import { expect, test, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { checked, pdf, primary } from './helpers'
+import { checked, expectNothingCutOff, pdf, primary, view } from './helpers'
 import { python } from './setup'
 
 const KINDS = [
@@ -178,4 +178,16 @@ test('with reduced motion nothing lies over the file at any time', async ({ page
   expect(await over(page)).toEqual([])
   await page.waitForTimeout(300)
   expect(await over(page)).toEqual([])
+})
+
+test('words taken out of the title are not passed over', async ({ page }) => {
+  await page.goto('./')
+  await checked(page, pdf('name_in_title'))
+  await primary(page).click()
+  await expect(view(page, 'fixed')).toBeVisible()
+  await expect(page.locator('.checks')).toContainText('All other text on the pages is still there')
+  await expect(page.locator('.proof')).toContainText(
+    'Titles, notes and bookmarks that held the removed words can have gaps now.',
+  )
+  await expectNothingCutOff(page, 'proof')
 })
