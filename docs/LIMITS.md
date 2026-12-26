@@ -21,7 +21,7 @@ what they missed, is in [ACCURACY.md](ACCURACY.md).
 - **Letters drawn as shapes.** Some programs turn letters into lines and curves. If there is no
   text for them in the file, TrueRedact does not find them under a box. Such a page can be
   called clean.
-- **Unreadable text that no box covers:** very tiny text, such as 0.4 point, text
+- **Unreadable text that no box covers:** very tiny text of about 2 point or less, text
   squashed to no width, and the stored value of a form field that does not draw it. The words
   are in the file, but the page can be called clean.
 - **Attached files.** A PDF can carry other files, also behind a paperclip on a page. They
@@ -132,8 +132,9 @@ the hints below.
   We made copies of the 322 test files with hidden text again after our repairs, and 69 of them
   had this note. Most came from LibreOffice, fpdf2 and Cairo.
 - **Which letters were used, but not their order.** Fonts of the older Type 1 kind, as pdfTeX
-  writes them, keep the shapes of all their letters. Fonts with an unusual list of letters and
-  fonts of form fields are not cleaned either.
+  writes them, keep the shapes of all their letters. A letter that only the removed text used
+  can be told by comparing them with the rest of the text. There is no note for this. Fonts
+  with an unusual list of letters and fonts of form fields are not cleaned either.
 
 If this matters for your document, remove the words in the program that made it and export
 the PDF again.
