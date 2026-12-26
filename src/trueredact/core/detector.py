@@ -877,9 +877,21 @@ class _Page:
         ]
         self.spend(10 * len(letters))
         boxes = [x.char.bbox for x in letters]
-        crossed = []
         doubtful = [i for i in pixels.faint(boxes) if self._is_painted_over(letters[i])]
         shares = pixels.lost(boxes, doubtful)
+        if any(shares) or None in shares:
+            self._judge_shares(letters, shares)
+        self._check_typed_over()
+        self._clear_dots()
+        clear = [x for x in letters if not x.state]
+        for letter, veiled in zip(
+            clear, pixels.veiled([x.char.bbox for x in clear]), strict=True
+        ):
+            if veiled:
+                letter.state, letter.share = _VEILED, 1.0
+
+    def _judge_shares(self, letters: list[_Letter], shares: list[float | None]) -> None:
+        crossed = []
         gone = {
             id(x)
             for x, lost in zip(letters, shares, strict=True)
@@ -915,14 +927,6 @@ class _Page:
             elif lost >= _SOME_LOST and not letter.state:
                 crossed.append(letter)
         self._check_crossed(crossed)
-        self._check_typed_over()
-        self._clear_dots()
-        clear = [x for x in letters if not x.state]
-        for letter, veiled in zip(
-            clear, pixels.veiled([x.char.bbox for x in clear]), strict=True
-        ):
-            if veiled:
-                letter.state, letter.share = _VEILED, 1.0
 
     @cached_property
     def _crossed_words(self) -> set[int]:

@@ -32,7 +32,7 @@ but whether they change anything can still be told, at a quarter of the cost."""
 
 _MAX_PIXELS = 4_000_000
 _PART_PIXELS = 1_500_000
-_MAX_PARTS = 40
+_MAX_PARTS = 16
 """Places looked at closely on one page. What is left then shares one larger picture."""
 
 _TALL = 24.0
@@ -61,31 +61,28 @@ def _table(low: int, high: int) -> bytes:
 
 _IS_SOLID, _IS_SAME = _table(_SOLID, 255), _table(0, _NO_CHANGE)
 _HAS_INK = _table(8, 255)
-_ROUGH_STEPS = [
-    (_table(low, high), _table(0, change))
-    for low, high, change in (
-        (8, 23, 0),
-        (24, 63, 3),
-        (64, 127, 8),
-        (128, 191, 17),
-        (192, 255, 25),
-    )
-]
-"""A pixel with little ink changes little even where all is well. Ink from, ink to, and
-the change up to which the ink counts as lost."""
+_STEPS = ((8, 0, 5), (24, 3, 16), (64, 8, 45), (128, 17, 85), (192, 25, 120))
+"""Ink from where a step begins, the change up to which such ink counts as lost, and the
+change up to which it counts as faint. A pixel with little ink changes little even where
+all is well. Faint is less than half of what black does on white. That is true of grey
+print, and of letters with lines across them."""
 
-_FAINT_STEPS = [
-    (_table(low, high), _table(0, change))
-    for low, high, change in (
-        (8, 23, 5),
-        (24, 63, 16),
-        (64, 127, 45),
-        (128, 191, 85),
-        (192, 255, 120),
-    )
-]
-"""Ink that changes a pixel by less than half of what black does on white. That is true
-of grey print, and of letters with lines across them."""
+_LIMITS = sorted({limit for _, *limits in _STEPS for limit in limits})
+_INK_STEP = bytes(16 * sum(v >= start for start, *_ in _STEPS) for v in range(256))
+_CHANGE_STEP = bytes(sum(v > limit for limit in _LIMITS) for v in range(256))
+
+
+def _step_table(which: int) -> bytes:
+    """255 for each pair of steps, ink * 16 + change, that counts as lost or faint."""
+    marks = bytearray(256)
+    for number, step in enumerate(_STEPS, 1):
+        for change in range(_LIMITS.index(step[which]) + 1):
+            marks[16 * number + change] = 255
+    return bytes(marks)
+
+
+_PAIR_HAS_INK, _PAIR_IS_LOST = _table(16, 255), _step_table(1)
+_PAIR_IS_FAINT = _step_table(2)
 
 _HAIRLINE = 1.0
 """Points. Most programs draw the thinnest line one dot wide, so a hatch of hairlines
@@ -247,21 +244,14 @@ class Visibility:
             size = self._size
             scale = min(_SMALL, (_MAX_PIXELS / max(size[2] * size[3], 1.0)) ** 0.5)
             change, drawn, where = self._draw(size, scale, False, _HAIRLINE * scale)
-            ink = drawn.translate(_HAS_INK)
-            lost = b""
-            if _both(ink, change.translate(_IS_SAME)):
-                found = 0
-                for has_ink, is_same in _ROUGH_STEPS:
-                    found |= _both(drawn.translate(has_ink), change.translate(is_same))
-                lost = found.to_bytes(len(ink), "big") if found else b""
-            self._whole = _Part(ink, lost, where, scale)
-            weak = 0
-            for has_ink, changes_little in _FAINT_STEPS:
-                weak |= _both(
-                    drawn.translate(has_ink), change.translate(changes_little)
-                )
-            if weak:
-                self._faint = _Part(ink, weak.to_bytes(len(ink), "big"), where, scale)
+            pairs = int.from_bytes(drawn.translate(_INK_STEP), "big")
+            pairs |= int.from_bytes(change.translate(_CHANGE_STEP), "big")
+            both = pairs.to_bytes(len(drawn), "big")
+            ink, lost = both.translate(_PAIR_HAS_INK), both.translate(_PAIR_IS_LOST)
+            faint = both.translate(_PAIR_IS_FAINT)
+            self._whole = _Part(ink, lost if 255 in lost else b"", where, scale)
+            if 255 in faint:
+                self._faint = _Part(ink, faint, where, scale)
         return self._whole
 
     def is_odd(self, box: BBox, size: float) -> bool:
