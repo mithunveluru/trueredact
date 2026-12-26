@@ -497,6 +497,8 @@ _ONLY_UNCOVERED = _SEARCHED + "found them only where they are uncovered"
 _ONLY_THERE = _SEARCHED + "found them only in the places named below"
 _NOTES = {
     "signature": "This PDF was signed. The signature no longer matches the fixed copy.",
+    "letter_order": "A font in the file numbers the letters in the order in which they "
+    "first came up. It can still hint at some letters of the removed text.",
     "marks_left": "Some removal marks had no text under them. "
     "They are still there as marks.",
 }

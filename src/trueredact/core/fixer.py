@@ -63,6 +63,7 @@ from .extractor import (
     read_letters,
     text_trace,
 )
+from .fonts import fonts_of, inherited, letters_of
 from .geometry import BBox, intersect, union
 from .layers import all_layers, layers_of
 from .leftovers import holding, left_in
@@ -138,7 +139,8 @@ class FixedCopy:
     leak_left: bool = False
     notes: list[str] = field(default_factory=list)
     """signature: it is no longer valid. marks_left: removal marks without covered
-    text under them are still marks."""
+    text under them are still marks. letter_order: a font numbers the letters in the
+    order in which they came up, so it still says something about the removed text."""
     reason: str = ""
     """Why there is no new file, if the spots in `manual` are not the reason."""
     reason_code: str = ""
@@ -1657,7 +1659,7 @@ def _unpainted(data: bytes, original: bytes, secrets: list[Secret]) -> set[int]:
                 found.add(xref)
         for xref in pages:
             for key in ("Contents", "Resources", "MediaBox", "Annots"):
-                doc.xref_set_key(page.xref, key, _inherited(doc, xref, key))
+                doc.xref_set_key(page.xref, key, inherited(doc, xref, key))
             page = doc.reload_page(page)
             # Nobody sees such a page, so here it does not matter who can read the words
             if found_in(secrets, [_text_if_light(page)]):
@@ -1706,9 +1708,9 @@ def _without_font(
     painted: set[int] = set()
     for page in doc:
         painted.update(page.get_contents())
-        look(-page.xref, page.read_contents(), _fonts_of(doc, page.xref))
+        look(-page.xref, page.read_contents(), fonts_of(doc, page.xref))
     for xref in drawings:
-        look(xref, _stream(doc, xref), _fonts_of(doc, xref))
+        look(xref, _stream(doc, xref), fonts_of(doc, xref))
     for xref in others:
         described = doc.xref_object(xref, compressed=True, ascii=True)
         if xref not in painted and _may_hold_words(described):
@@ -1717,20 +1719,6 @@ def _without_font(
 
 
 _FONT_NAMES = re.compile(r"/([^\s/()<>\[\]{}%]+)\s*(?:<<|\d+ \d+ R)")
-
-
-def _fonts_of(doc: pymupdf.Document, xref: int) -> str:
-    kind, value = doc.xref_get_key(xref, "Resources")
-    if kind == "null":
-        kind, value = "dict", _inherited(doc, xref, "Resources")
-    if re.fullmatch(r"\d+ 0 R", value):
-        xref, key = int(value.split()[0]), "Font"
-    else:
-        key = "Resources/Font"
-    kind, value = doc.xref_get_key(xref, key)
-    if kind == "xref":
-        return str(doc.xref_object(int(value.split()[0]), compressed=True))
-    return value if kind == "dict" else ""
 
 
 _MAX_VALUES = 20_000
@@ -1803,18 +1791,6 @@ def _in_any_font(
             "unreadable_object",
         )
     return found
-
-
-def _inherited(doc: pymupdf.Document, xref: int, key: str) -> str:
-    for _ in range(50):
-        kind, value = doc.xref_get_key(xref, key)
-        if kind != "null":
-            return value
-        kind, value = doc.xref_get_key(xref, "Parent")
-        if kind != "xref":
-            break
-        xref = int(value.split()[0])
-    return "null"
 
 
 # ------------------------------------------------------------- is it really right
@@ -1985,6 +1961,8 @@ class _Job:
     nameless: dict[str, str] = field(default_factory=dict)
     rewritten: list[int] = field(default_factory=list)
     """Drawings that changed outside of the painted text, 0 for names."""
+    spelled: bool = False
+    """Does a font still tell in which order the removed letters came up?"""
     progress: Progress = field(default_factory=Progress)
     said: dict[str, list[Secret]] = field(default_factory=dict)
     """What each wanted finding says."""
@@ -2100,6 +2078,7 @@ def _write(
     doc = pymupdf.open(stream=job.data, filetype="pdf")
     try:
         contents = _contents(doc)
+        letters = letters_of(doc, _in_use(doc))
         layers = layers_of(doc)
         for number, findings in job.on_pages(todo).items():
             kept = [f for f in manual.values() if f.page_number == number + 1]
@@ -2134,6 +2113,8 @@ def _write(
                 break
         _empty_binary_values(doc, secrets)
         shown = forget(doc, old, _objects(doc))
+        now = letters_of(doc, _in_use(doc))
+        job.spelled = not letters or not now or letters.forget(doc, now)
         return _saved(doc, secrets), changed, shown
     finally:
         doc.close()
@@ -2300,6 +2281,8 @@ def _attempt(
             copy.notes.append("marks_left")
         if _is_signed(after):
             copy.notes.append("signature")
+        if job.spelled:
+            copy.notes.append("letter_order")
         blank = {number: c.blank for number, c in changed.items() if c.blank}
         if old_left(before, after, blank, shown):
             raise _CannotFix(
