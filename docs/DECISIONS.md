@@ -54,8 +54,8 @@ it. This is used for pictures, unusual blending and text in the colour of its ba
 explained from the file alone. It had to give up on every picture.
 
 **Consequences.** There is still no text recognition and no AI. A plain picture over text is
-a leak. A photo stays uncertain, because a scan with recognised text under it looks the
-same in the file.
+a leak. A picture with many details, such as some photos, often stays uncertain, because a
+scan with recognised text under it looks the same in the file.
 
 ## Text that cannot be seen is never clean
 

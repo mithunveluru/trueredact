@@ -2,7 +2,8 @@
 
 TrueRedact looks for text that is hidden from the eye but still in the file. "No hidden
 text found" means that it found none in the parts it checked. It is not a promise about
-the whole file, so always read a file yourself before you share it.
+the whole file, so always read a file yourself before you share it. What our tests found, and
+what they missed, is in [ACCURACY.md](ACCURACY.md).
 
 ## Things it does not look at
 
@@ -19,12 +20,6 @@ the whole file, so always read a file yourself before you share it.
 - **Comments that anyone can open.** A normal sticky note is not hidden, so a check does not
   point it out. Read the comments yourself.
 
-## What we know it misses
-
-- **A filled comment over a form field.** In our last locked test, 7 of 322 files with hidden
-  text were called clean, and all 7 were of this kind. The test and what it cannot show are
-  in [ACCURACY.md](ACCURACY.md).
-
 ## Where it asks you to look
 
 These get the answer "could not check", because the file does not settle the question:
@@ -37,6 +32,8 @@ These get the answer "could not check", because the file does not settle the que
   them differently. In our last test, 3 of 20 files with half covered letters were called a
   leak instead.
 - **Covered text that can also be read somewhere else on the same page.**
+- **A comment typed over a filled form field.** Some programs paint the field last, and then
+  the words of the comment are hidden under it.
 - **Text on a layer that is switched off.**
 - **Text that the page does not show.** It can be cut away, lie outside the visible page, or
   be in a comment or form field that is set to be hidden. You do not see it, but it is in
@@ -93,6 +90,10 @@ disappear from a title this way.
 - **A few words the file format needs**, such as names of common fonts and the date on which
   the file was made.
 
+**What can look different.** If a picture covers a name in a scan, the scan below it shows the
+name too. In the fixed copy, both lose that place. It becomes a plain block in the main
+colour of the cover. So a logo there is lost, and a label that lies on it can be painted over.
+
 **Where it does not search:** in picture data, font programs, colour profiles and attached
 files. Attached files are kept as they are.
 
@@ -122,6 +123,9 @@ told when this happens.
 - **Redactions made in Adobe Acrobat, Microsoft Word or Apple Preview.** We had no such
   files.
 - **Forms, layers and signatures from real life.** They were only tested on files we built.
+- **Scans from a real text recognition program under a cover.** Such programs use a special font
+  without letter shapes. We tested with a font like that made by hand, not with files from
+  Tesseract.
 
 ## Size and time
 

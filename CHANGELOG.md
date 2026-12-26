@@ -20,20 +20,23 @@ some other covers. If it told you that nothing was found, check that file again.
 - `trueredact ui` opens the same app on your own computer.
 - `install.sh` for Linux and macOS, and a package that also installs on Windows.
 - A test with 530 files made by us and locked answers. 7 of 322 files with hidden text were
-  called clean. See [docs/ACCURACY.md](docs/ACCURACY.md).
+  called clean, all with a filled comment over a form field. This kind is found now. See
+  [docs/ACCURACY.md](docs/ACCURACY.md).
 
 ### Better
 
 - Finds boxes over part of a line, several boxes over one name, rounded and tilted boxes,
   thick lines, pen strokes, black highlights, and text in the colour of its background.
 - Reports exactly the covered letters, not the whole line.
-- A plain picture painted over text is now a leak. A photo is still "could not check".
+- A plain picture painted over text is now a leak. A picture with many details is often still
+  "could not check".
 - Hidden words that are also readable elsewhere on the page are now "could not check". They
   used to be left out without a word.
 - Pages with very many shapes are checked much faster. A page with too much on it stops at a
   limit and says so.
 - Finds text under covers that no rule describes, such as many thin lines, patterns or a cover
   made of small pictures, by checking whether each letter really shows on the page.
+- Comments and form fields are painted in the order that the file gives.
 - An old value under a similar new one comes back whole.
 - Text that the page does not show is now "could not check": cut away, outside the visible
   page, or in a hidden comment or field.

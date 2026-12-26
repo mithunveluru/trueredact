@@ -23,6 +23,7 @@ The website and the window are the same web app. They differ only in where the e
 | `geometry.py` | Works out how much of a letter a shape covers. No PDF knowledge. |
 | `workload.py` | Works out how much there is to draw on a page before it is drawn. |
 | `pixels.py` | Looks at the drawn page where geometry cannot decide. |
+| `order.py` | Paints comments and form fields in the order that the file gives. |
 | `visibility.py` | Checks for every letter whether it really shows on the drawn page. |
 | `detector.py` | Decides what is hidden. Never opens a PDF, so rules can be tested with plain data. |
 | `fixer.py`, `content.py` | Write the fixed copy and compare it with the original. |
@@ -73,7 +74,7 @@ MuPDF repairs broken pages silently, so TrueRedact listens to its error messages
    stream, except for the list in `exempt.py` and data that is never opened, such as pictures
    and fonts. Words that a reader can still see on a page may stay, and are named.
    Old versions of a picture that was blanked under a box are taken out as well, unless
-   another page shows them.
+   another page shows them. Where a picture covers a scan, both lose that place.
 3. The file is written completely new, without older versions.
 4. The new file is opened and checked: a new scan, a search for the removed words, and a
    comparison of letters and pixels with the original. A page that fails goes back to how

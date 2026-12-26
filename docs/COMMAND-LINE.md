@@ -71,7 +71,8 @@ The original file was not changed.
   ```
 
   Ordinary words, such as "the", are not named and do not change the exit code. The line of
-  the check then says "found them only where they are uncovered".
+  the check then says "found them only where they are uncovered". If undecided places or a
+  picture are left, it says "found them only in the places named below".
 - **The same picture can be shown on another page**, with the hidden part uncovered. It is not
   changed there. `fix` prints `THE SAME PICTURE IS SHOWN AGAIN` with the pages, and ends with
   exit code 3.
