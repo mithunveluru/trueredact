@@ -21,7 +21,8 @@ Only the current website and the newest release get fixes.
 - Any way in which the website or the program sends out a document or something about it.
 - Access to the window (`trueredact ui`) from another website or another computer.
 - A fixed copy that is offered as finished while the removed words are still in it.
-- A small PDF that makes a check hang without a way to cancel, or fills the memory.
+- A small PDF that makes a check hang or fills the memory. Pages that would take very long to
+  draw should be refused before they start.
 - A file that is changed or overwritten although the user did not ask for it.
 
 Hidden text that is missed is an ordinary mistake. Please report it as an
@@ -39,7 +40,18 @@ too, so that we can update.
 - **Command line:** it opens no network connection.
 - **Reports:** text from the PDF is escaped, and the HTML report contains no scripts.
 - **Dependencies:** the PDF library is pinned to one version and checked for known
-  vulnerabilities on every change.
+  vulnerabilities on every change. The packages of the web app are checked for serious ones.
+
+## Known limits
+
+- **The website can be shown inside a page of another site.** GitHub Pages does not let us
+  forbid this. The other site cannot read your file or the answer, but it can put its own
+  text around ours. Check that the address bar says `mithunveluru.github.io`. The window on
+  your computer cannot be shown inside another page.
+- **The limit for heavy pages is an estimate.** A PDF can still be built to take longer than
+  expected. On the website and in the window you can cancel, in the terminal press Ctrl+C.
+- **The check of the package hash** is made by `install.sh`. With `pip` you have to add the
+  [hash yourself](docs/COMMAND-LINE.md#check-the-package-you-install).
 
 ## Files from people you do not trust
 

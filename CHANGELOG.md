@@ -12,7 +12,9 @@ some other covers. If it told you that nothing was found, check that file again.
 - A website that checks a PDF inside the browser, without uploading it. It works offline
   after the first visit and comes in 8 languages.
 - **Download fixed copy**, and `trueredact fix` on the command line. Both write a new file
-  without the hidden words and check it again before offering it.
+  without the hidden words and check it again before offering it. The words are also removed
+  from the title, bookmarks, links and other places. If that cannot be checked, there is no
+  copy.
 - `trueredact ui` opens the same app on your own computer.
 - `install.sh` for Linux and macOS, and a package that also installs on Windows.
 - A test with 428 generated files and locked answers. See [docs/ACCURACY.md](docs/ACCURACY.md).
@@ -27,11 +29,22 @@ some other covers. If it told you that nothing was found, check that file again.
   used to be left out without a word.
 - Pages with very many shapes are checked much faster. A page with too much on it stops at a
   limit and says so.
+- Finds text under covers that no rule describes, such as many thin lines, patterns or a cover
+  made of small pictures, by checking whether each letter really shows on the page.
+- An old value under a similar new one comes back whole.
+- Text that the page does not show is now "could not check": cut away, outside the visible
+  page, or in a hidden comment or field.
 - Pages that could not be checked are listed next to the leaks.
+- Small files that would keep the program busy for hours are refused.
+- Attached files are noticed behind a paperclip on a page too.
 
 ### Changed
 
-- `trueredact scan` refuses to write a report over the PDF it reads.
+- `trueredact scan` never writes a report over the PDF it reads. It replaces an older report
+  only with `--force`.
+- `trueredact scan` says at the end what it did not look at.
+- `install.sh` checks what it installs against known hashes, and a failed upgrade keeps the
+  version you had.
 - `trueredact ui` no longer offers the HTML report. `trueredact scan --html` still writes it.
 
 ### Known limits
