@@ -507,6 +507,13 @@ summary {
   font-variant-numeric: tabular-nums;
 }
 
+/* Room for the longest of its texts, so that nothing below it moves while it changes. */
+@media (max-width: 30rem) {
+  .engine-line {
+    min-height: 3rem;
+  }
+}
+
 /* Checking, result and fixed copy share one grid, so the page keeps its place. */
 
 .work {

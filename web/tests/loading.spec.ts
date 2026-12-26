@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { drop, heading, pdf, view } from './helpers'
+import { drop, heading, pdf, ready, view } from './helpers'
 
 test('a file dropped before the engine is ready is held and then checked', async ({ page }) => {
   let release = () => {}
@@ -31,4 +31,28 @@ test('a visitor who saves data downloads the engine only with a file', async ({ 
   await drop(page, pdf('fake_redacted'))
   await expect(view(page, 'result')).toBeVisible()
   expect(engine.length).toBeGreaterThan(0)
+})
+
+test('nothing moves under a finger while the engine loads', async ({ page }) => {
+  await page.addInitScript(() => {
+    const seen = new Set<number>()
+    ;(window as unknown as { heights: Set<number> }).heights = seen
+    const look = () => {
+      const line = document.querySelector('.engine-line')
+      if (line) seen.add(line.getBoundingClientRect().height)
+      requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+  for (const code of ['en', 'fr', 'de']) {
+    await page.goto('./')
+    await page.getByRole('combobox').selectOption(code)
+    await expect(page.locator('html')).toHaveAttribute('lang', code)
+    await ready(page)
+    const heights = await page.evaluate(() => [
+      ...(window as unknown as { heights: Set<number> }).heights,
+    ])
+    expect(heights, code).toHaveLength(1)
+    await page.reload()
+  }
 })
