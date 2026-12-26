@@ -106,18 +106,18 @@ To remove it again: `./install.sh --uninstall`
 From the release of version 0.1.0 on, this installs everything, including the window:
 
 ```powershell
-py -m pip install https://github.com/mithunveluru/trueredact/releases/download/v0.1.0/trueredact-0.1.0-py3-none-any.whl
-py -m trueredact.cli ui
+py -P -m pip install https://github.com/mithunveluru/trueredact/releases/download/v0.1.0/trueredact-0.1.0-py3-none-any.whl
+py -P -m trueredact.cli ui
 ```
 
 `scan` and `fix` work the same way:
 
 ```powershell
-py -m trueredact.cli scan letter.pdf
-py -m trueredact.cli fix letter.pdf
+py -P -m trueredact.cli scan letter.pdf
+py -P -m trueredact.cli fix letter.pdf
 ```
 
-You can also run `py -m pip install .` in a downloaded copy of this repository. That gives
+You can also run `py -P -m pip install .` in a downloaded copy of this repository. That gives
 you `scan` and `fix`, but not the window.
 
 Please do not install a package called `trueredact` from PyPI. This project has not
@@ -135,6 +135,7 @@ LEAK  page 1: 14 character(s) painted before an opaque shape (fill rgb(0.00, 0.0
 
 FAKE REDACTION FOUND: 1 on page(s) 1. The text above is still in the file.
 0 page(s) clean
+Still check yourself: names that were never covered.
 ```
 
 All options, the exit codes and the report formats are in
