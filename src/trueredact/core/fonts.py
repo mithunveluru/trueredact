@@ -123,9 +123,12 @@ def _strays(numbers: list[int]) -> int:
 
 
 def _by_first_use(numbers: list[int]) -> bool:
-    """Do most of them come in order? Half of them do by chance."""
+    """Do the letters have the next number each time a new one comes up? Fixed numbers
+    go up half of the time, and they leave out those of the letters nobody needed."""
     steps = [b > a for a, b in pairwise(numbers)]
-    return len(steps) > 1 and sum(steps) >= 0.8 * len(steps)
+    if len(steps) < 2 or max(numbers) - min(numbers) > 2 * len(numbers):
+        return False
+    return sum(steps) >= 0.8 * len(steps)
 
 
 # ------------------------------------------------------------------ what is used
@@ -159,8 +162,10 @@ def letters_of(doc: pymupdf.Document, objects: dict[int, bytes]) -> Letters | No
         streams.append((contents, known(fonts_of(doc, xref).encode())))
     for xref, described in objects.items():
         inside = len(_IS_FONT.findall(described))
-        if inside > (doc.xref_get_key(xref, "Type")[1] == "/Font"):
-            return None  # A font inside of another object
+        if inside > (doc.xref_get_key(xref, "Type")[1] == "/Font") and re.search(
+            rb"/(?:FontDescriptor|DescendantFonts|ToUnicode|CharProcs) ?\d", described
+        ):
+            return None  # A font inside of another object, with parts others may have
         if re.search(rb"/ExtGState\b", described) and b"/Font[" in described:
             return None  # A font that is set without its name
         known(described)

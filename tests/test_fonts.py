@@ -180,6 +180,27 @@ def test_other_kinds_of_font_programs(built_in):
     assert len(after.xref_stream(font.program)) < len(whole.buffer) / 2
 
 
+def test_a_plain_font_written_into_a_comment_is_no_obstacle():
+    doc = pymupdf.open(REAL / "chrome-part.pdf")
+    drawing = doc.get_new_xref()
+    doc.update_object(
+        drawing,
+        "<</Type/XObject/Subtype/Form/BBox[0 0 90 20]/Resources<</Font"
+        "<</Helv<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>",
+    )
+    doc.update_stream(drawing, b"BT /Helv 12 Tf 5 5 Td (note) Tj ET")
+    note = doc.get_new_xref()
+    doc.update_object(
+        note,
+        "<</Type/Annot/Subtype/FreeText/F 4/Rect[300 300 390 320]/Contents(note)"
+        f"/DA(/Helv 12 Tf)/AP<</N {drawing} 0 R>>>>",
+    )
+    doc.xref_set_key(doc[0].xref, "Annots", f"[{note} 0 R]")
+    answer = fix(doc.tobytes())
+    assert answer["ok"]
+    assert answer["notes"] == []
+
+
 def test_the_codes_are_those_of_the_font_that_is_set():
     data = (
         b"BT /A 9 Tf (a\\)\\101) Tj q /B 9 Tf [<4243> -20 (\\(d)] TJ Q (e) ' ET "

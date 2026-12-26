@@ -36,12 +36,12 @@ READERS = {
 @pytest.mark.parametrize("reader", READERS)
 @pytest.mark.parametrize("start", [b"", b"("])
 def test_a_long_stream_is_read_once(reader, start):
-    """At this length every one of the old faults took more than ten seconds."""
+    """At this length every one of the old faults took longer."""
     for piece in PIECES:
         data = start + piece * (400_000 // len(piece))
         started = time.process_time()
         READERS[reader](data)
-        assert time.process_time() - started < 6, piece
+        assert time.process_time() - started < 2, piece
 
 
 def said(data):

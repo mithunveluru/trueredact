@@ -140,6 +140,16 @@ def test_lines_and_boxes_below_the_words_are_no_letters():
     assert answer["ok"], answer["reason"]
 
 
+def test_a_thick_line_below_the_box_is_seen_at_its_edge():
+    """A black marker is a line as thick as the words, and a box over it is smaller."""
+    thick = "14 w 0 G 1 J 62 150 m 170 150 l S"
+    data = page_with(thick, "0 g 60 145 112 10 re f")
+    _, answer = fix(data)
+    assert answer["ok"], answer["reason"]
+    after = pymupdf.open("pdf", answer["data"])[0]
+    assert any(path.get("width") == 14 for path in after.get_drawings())
+
+
 def test_letters_under_a_removal_mark():
     doc = pymupdf.open("pdf", page_with(WAYS["one shape for the word"], cover=""))
     doc[0].add_redact_annot((55, 138, 195, 160), fill=(0, 0, 0))

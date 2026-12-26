@@ -751,7 +751,9 @@ def _drawn_below(
                 ]
             lines, parts = _lines_and_parts(path["items"])
             stroked = "s" in path["type"]
-            hidden = any(_holds(cover, box) for cover in over)
+            wide = 0.75 * (path.get("width") or 0.0) if stroked else 0.0
+            painted = (box[0] - wide, box[1] - wide, box[2] + wide, box[3] + wide)
+            hidden = any(_holds(cover, painted) for cover in over)
             (whole if hidden else stay).extend((part, stroked) for part in parts)
             if over and sum(_holds(place, line) for line in lines) >= _FEW_LINES:
                 like_letters.add(name)
