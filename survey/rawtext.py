@@ -13,7 +13,7 @@ from .place import flat
 _STREAM = re.compile(rb"stream\r?\n")
 _CODES = re.compile(rb"<([0-9A-Fa-f\s]*)>")
 _BINARY = re.compile(
-    rb"/Image|/Length1|/Type1C|/CIDFontType0C|/OpenType|/XRef|/FunctionType"
+    rb"/Image\b|/Length1|/Type1C|/CIDFontType0C|/OpenType|/XRef|/FunctionType"
 )
 _FONTS = (b"\0\1\0\0", b"true", b"OTTO", b"%!PS")
 _ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}
