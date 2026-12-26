@@ -114,17 +114,56 @@ export async function expectNothingCutOff(page: Page, state: string) {
     if (wide.scrollWidth > wide.clientWidth) problems.push(`the page scrolls sideways`)
     const edge = wide.clientWidth
     for (const element of document.querySelectorAll<HTMLElement>(
-      'h1, h2, p, button, a, summary, li, label, figcaption, .item-what, .item-where',
+      'h1, h2, p, button, a, summary, li, label, select, figcaption, .wordmark, .sheet, .hero-bar, .item-what, .item-where',
     )) {
-      if (element.closest('.marks, .hidden-text') || !element.offsetParent) continue
+      if (element.closest('.marks, .hidden-text, .close-up, .hero-light') || !element.offsetParent)
+        continue
       const box = element.getBoundingClientRect()
-      const over = element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0
-      if (over || box.left < -1 || box.right > edge + 1)
+      const over =
+        element.scrollWidth > element.clientWidth + 1 &&
+        element.clientWidth > 0 &&
+        !element.matches('.sheet')
+      // Also cut: what reaches past the edge of a part that hides the rest.
+      let [left, right] = [0, edge]
+      for (let at = element.parentElement; at; at = at.parentElement) {
+        if (getComputedStyle(at).overflowX === 'visible') continue
+        const part = at.getBoundingClientRect()
+        left = Math.max(left, part.left)
+        right = Math.min(right, part.right)
+      }
+      if (over || box.left < left - 1 || box.right > right + 1)
         problems.push(`${element.tagName} ${element.textContent}`)
+    }
+    // A picker cuts its own text without telling, so the words are measured next to it.
+    for (const select of document.querySelectorAll('select')) {
+      const { font, paddingLeft, paddingRight } = getComputedStyle(select)
+      const context = document.createElement('canvas').getContext('2d')!
+      context.font = font
+      const words = select.selectedOptions[0]!.text
+      const room = select.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight)
+      if (context.measureText(words).width > room) problems.push(`picker ${words}`)
     }
     return problems
   })
   expect(cut, state).toEqual([])
+}
+
+/**
+ * The text size a person has set in the browser, twice the usual one. Every rem grows, and
+ * the width of the screen does not. That is not the same as a small screen or a zoom.
+ */
+export async function doubleText(page: Page) {
+  if (page.context().browser()!.browserType().name() === 'chromium') {
+    const session = await page.context().newCDPSession(page)
+    await session.send('Page.setFontSizes', { fontSizes: { standard: 32, fixed: 26 } })
+  } else {
+    // Other browsers cannot be told by a test. This comes close, but media queries stay.
+    await page.addInitScript(() => {
+      const sheet = new CSSStyleSheet()
+      sheet.replaceSync('html { font-size: 200% }')
+      document.adoptedStyleSheets = [sheet]
+    })
+  }
 }
 
 /** Light, dark and right to left, in the state the page is in now. */
