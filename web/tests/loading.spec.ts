@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { drop, heading, pdf, ready, view } from './helpers'
+import { drop, heading, inEveryLook, pdf, primary, ready, view } from './helpers'
 
 test('a file dropped before the engine is ready is held and then checked', async ({ page }) => {
   let release = () => {}
@@ -55,4 +55,50 @@ test('nothing moves under a finger while the engine loads', async ({ page }) => 
     expect(heights, code).toHaveLength(1)
     await page.reload()
   }
+})
+
+test('a finished download says that the checker is starting', async ({ page }) => {
+  // How long each text stands there, measured in the page.
+  await page.addInitScript(() => {
+    const times: Record<string, number> = {}
+    ;(window as unknown as { times: typeof times }).times = times
+    let last = performance.now()
+    let text = ''
+    const look = () => {
+      const now = performance.now()
+      if (text) times[text] = (times[text] ?? 0) + now - last
+      last = now
+      text = document.querySelector('.engine-line')?.textContent ?? ''
+      requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+  await page.goto('./')
+  await ready(page)
+  const times = await page.evaluate(
+    () => (window as unknown as { times: Record<string, number> }).times,
+  )
+  console.log(times)
+  const full = Object.entries(times).filter(([text]) => /([\d.]+) of \1 MB/.test(text))
+  for (const [text, ms] of full) expect(ms, text).toBeLessThan(700)
+  expect(times['Starting the checker']).toBeGreaterThan(0)
+})
+
+test('only one of several files is checked, and that is said', async ({ page }) => {
+  const line = page.getByText('2 other files were not checked. Check one file at a time.')
+  await page.goto('./')
+  await drop(page, ['public/example.pdf', pdf('fake_redacted'), pdf('clean')])
+  await expect(line).toBeVisible()
+  await expect(heading(page)).toHaveText('6 hidden words can still be read')
+  await expect(line).toBeVisible()
+  await inEveryLook(page, 'several files')
+  await primary(page).click()
+  await expect(view(page, 'fixed')).toBeVisible()
+  await expect(line).toBeVisible()
+  await drop(page, [pdf('not_pdf'), pdf('clean')])
+  await expect(view(page, 'problem')).toBeVisible()
+  await expect(page.getByText('1 other file was not checked.')).toBeVisible()
+  await drop(page, pdf('clean'))
+  await expect(view(page, 'result')).toBeVisible()
+  await expect(page.getByText('Check one file at a time.')).toHaveCount(0)
 })

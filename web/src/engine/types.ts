@@ -11,6 +11,7 @@ export type FindingCode =
   | 'order_unknown'
   | 'blend_unknown'
   | 'hidden_layer'
+  | 'not_shown'
   | 'no_text'
   | 'unreadable'
   | 'limit'
@@ -61,6 +62,9 @@ export interface DocumentInfo {
   pages: PageSize[]
 }
 
+/** Why there is no new file, if the spots in `manual` are not the reason. */
+export type ReasonCode = 'unsearchable_font' | 'unreadable_object' | 'too_heavy' | 'check_failed'
+
 export type NoteCode = 'signature' | 'marks_left'
 
 export interface FixReport {
@@ -70,8 +74,9 @@ export interface FixReport {
   /** Spots whose text is still in the new file. `ok` is false while a leak is among them. */
   manual: string[]
   notes: NoteCode[]
-  /** English, for the command line. Not empty when no copy could be made or checked. */
-  reason: string
+  reason_code: ReasonCode | ''
+  /** Removed words that anyone can still read on other pages, because they are uncovered there. */
+  elsewhere: { text: string; pages: number[] }[]
 }
 
 export interface FixResult extends FixReport {
@@ -116,6 +121,13 @@ export interface ScanOptions {
   signal?: AbortSignal
 }
 
+export interface FixOptions {
+  /** The total can grow while the work goes on. */
+  onProgress?: (done: number, total: number) => void
+  /** Stops the work at once. The file stays open. */
+  signal?: AbortSignal
+}
+
 export type Copy = 'original' | 'fixed'
 
 export interface Limits {
@@ -134,9 +146,9 @@ export interface Engine {
   prepare(): Promise<void>
   scan(file: File, options?: ScanOptions): Promise<ScanResult>
   /** Removes every fixable leak, and the uncertain findings listed here. */
-  fix(include: string[]): Promise<FixResult>
-  /** Null when this one page cannot be drawn. */
-  renderPage(page: number, width: number, copy?: Copy): Promise<Blob | null>
+  fix(include: string[], options?: FixOptions): Promise<FixResult>
+  /** Null when this one page cannot be drawn, for example because there is too much on it. */
+  renderPage(page: number, width: number, copy?: Copy): Promise<Blob | 'too_heavy' | null>
   /** Drop the open file and stop what is running. */
   cancel(): void
 }

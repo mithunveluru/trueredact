@@ -1,16 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
-import { useI18n } from '../i18n'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type {
+  DocumentInfo,
+  Engine,
+  Finding,
+  FixResult,
+  LoadState,
+  ReasonCode,
+  ScanResult,
+} from '../engine'
+import { known, useI18n } from '../i18n'
 import { ScanLight } from '../motion/ScanLight'
 import { Marks } from './Marks'
 import { PageImage } from './PageImage'
 import { SpotList } from './SpotList'
+import { EngineLine } from './Start'
 
 export function Result(props: {
   engine: Engine
   file: File
   info: DocumentInfo
   result: ScanResult
+  load: LoadState
+  note: ReactNode
   shown: ReadonlySet<string>
   onShown: (shown: ReadonlySet<string>) => void
   onFixed: (fix: FixResult) => void
@@ -28,7 +39,12 @@ export function Result(props: {
   const [passing, setPassing] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
   const [included, setIncluded] = useState<ReadonlySet<string>>(new Set())
-  const [fixing, setFixing] = useState<'no' | 'busy' | 'refused' | 'unread'>('no')
+  /** How much of a fixed copy is made, from 0 to 1. */
+  const [share, setShare] = useState<number | null>(null)
+  const [refused, setRefused] = useState<ReasonCode | '' | null>(null)
+  const fixing = useRef<AbortController | null>(null)
+  const download = useRef<HTMLButtonElement>(null)
+  const another = useRef<HTMLButtonElement>(null)
   const document = useRef<HTMLDivElement>(null)
   const here = useRef(false)
   useEffect(() => {
@@ -37,9 +53,9 @@ export function Result(props: {
   }, [])
 
   const undecided = result.findings.filter((f) => f.verdict === 'uncertain')
-  const canFix = result.findings.some(
-    (f) => f.fixable && (f.verdict === 'leak' || included.has(f.id)),
-  )
+  const canFix =
+    refused === null &&
+    result.findings.some((f) => f.fixable && (f.verdict === 'leak' || included.has(f.id)))
   const canTick = undecided.some((f) => f.fixable)
 
   const turnTo = (next: number) => {
@@ -62,18 +78,42 @@ export function Result(props: {
   }
 
   const fix = async () => {
-    if (fixing === 'busy') return
-    setFixing('busy')
+    if (fixing.current) return
+    const mine = new AbortController()
+    fixing.current = mine
+    setShare(0)
+    // Someone who has cancelled, or left this file, does not want it back.
+    const wanted = () => here.current && fixing.current === mine
     try {
-      const done = await engine.fix([...included])
-      // Someone who has left this file does not want it back.
-      if (!here.current) return
+      const done = await engine.fix([...included], {
+        signal: mine.signal,
+        // More work can turn up on the way. The bar then waits, it never goes back.
+        onProgress: (step, total) => {
+          if (wanted()) setShare((now) => Math.max(now ?? 0, step / total))
+        },
+      })
+      if (!wanted()) return
       if (done.file) props.onFixed(done)
-      else setFixing(done.reason ? 'unread' : 'refused')
+      else setRefused(done.reason_code)
     } catch (error) {
-      if (here.current) props.onFail(error)
+      if (wanted()) props.onFail(error)
+    }
+    if (wanted()) {
+      fixing.current = null
+      setShare(null)
     }
   }
+  const cancelFix = () => {
+    const run = fixing.current
+    fixing.current = null
+    setShare(null)
+    download.current?.focus()
+    run?.abort()
+  }
+  // The button that was pressed is gone, so focus goes to the way on.
+  useEffect(() => {
+    if (refused !== null) another.current?.focus()
+  }, [refused])
 
   const file = { file: <bdi>{props.file.name}</bdi> }
   const title = {
@@ -102,26 +142,47 @@ export function Result(props: {
               })}
             </p>
           )}
+          {props.note}
         </div>
         <div className="actions">
           {canFix && (
             <button
+              ref={download}
               type="button"
               className="button primary"
-              aria-disabled={fixing === 'busy' || undefined}
+              aria-disabled={share !== null || undefined}
               onClick={() => void fix()}
             >
-              {t(fixing === 'busy' ? 'result.fixing' : 'result.download')}
+              {t(share === null ? 'result.download' : 'result.fixing')}
             </button>
           )}
-          <button
-            type="button"
-            className={canFix ? 'button' : 'button primary'}
-            onClick={props.onAnother}
-          >
-            {t('result.another')}
-          </button>
+          {share === null ? (
+            <button
+              key="another"
+              ref={another}
+              type="button"
+              className={canFix ? 'button' : 'button primary'}
+              onClick={props.onAnother}
+            >
+              {t('result.another')}
+            </button>
+          ) : (
+            <button key="cancel" type="button" className="button" onClick={cancelFix}>
+              {t('check.cancel')}
+            </button>
+          )}
         </div>
+        {share !== null && (
+          <div
+            className="progress"
+            role="progressbar"
+            aria-label={t('result.fixing')}
+            aria-valuenow={Math.round(share * 100)}
+          >
+            <span style={{ transform: `scaleX(${share})` }} />
+          </div>
+        )}
+        {share !== null && props.load.state !== 'ready' && <EngineLine load={props.load} />}
         <div className="small-print">
           {canFix && <p>{t('result.original_kept')}</p>}
           {!canFix && canTick && <p>{t('result.tick_to_fix')}</p>}
@@ -135,10 +196,12 @@ export function Result(props: {
           </p>
         </div>
         <div role="alert">
-          {(fixing === 'refused' || fixing === 'unread') && (
+          {refused !== null && (
             <div className="notice">
               <h2>{t('result.no_fix_title')}</h2>
-              <p>{t(fixing === 'unread' ? 'result.no_fix_unread' : 'result.no_fix_body')}</p>
+              <p>
+                {t(known(`no_fix.${refused}`, 'result.no_fix_body'))} {t('result.no_fix_next')}
+              </p>
             </div>
           )}
         </div>
@@ -189,7 +252,11 @@ export function Result(props: {
         shown={props.shown}
         included={included}
         onShown={props.onShown}
-        onIncluded={setIncluded}
+        onIncluded={(next) => {
+          setIncluded(next)
+          // Another choice can end better.
+          setRefused(null)
+        }}
         onSelect={select}
       />
     </div>

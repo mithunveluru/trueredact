@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Finding } from '../engine'
 import { useI18n } from '../i18n'
-import { nameOf, type Spot } from './Marks'
+import { nameOf, whyOf, type Spot } from './Marks'
 
 const BATCH = 50
 
@@ -49,13 +49,16 @@ export function SpotList(props: {
       {spots.length > 0 && (
         <details className="technical">
           <summary>{t('list.details')}</summary>
-          <ol lang="en" dir="ltr">
-            {spots.slice(0, BATCH).map(({ number, finding }) => (
-              <li key={finding.id} value={number}>
-                {finding.reason}
-              </li>
-            ))}
-          </ol>
+          <dl>
+            {[...new Map(spots.map(({ finding }) => [nameOf(finding), whyOf(finding)]))].map(
+              ([name, why]) => (
+                <div key={name}>
+                  <dt>{t(name)}</dt>
+                  <dd>{t(why)}</dd>
+                </div>
+              ),
+            )}
+          </dl>
         </details>
       )}
     </div>
@@ -115,11 +118,7 @@ function Item({
       </button>
       {finding.text && (
         <div className="item-text">
-          {open ? (
-            <p className="evidence">
-              <bdi>{finding.text}</bdi>
-            </p>
-          ) : (
+          {!open && (
             <p className="masked">
               <span aria-hidden="true" className="masked-bar" />
               {finding.words > 0 && plural('list.words', finding.words)}
@@ -137,6 +136,13 @@ function Item({
           >
             {t(open ? 'list.hide' : 'list.show')}
           </button>
+          <div className="spoken" aria-live="polite">
+            {open && (
+              <p className="evidence">
+                <bdi>{finding.text}</bdi>
+              </p>
+            )}
+          </div>
         </div>
       )}
       {finding.verdict === 'uncertain' && finding.fixable && (

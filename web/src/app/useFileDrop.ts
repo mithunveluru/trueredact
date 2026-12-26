@@ -2,8 +2,8 @@ import { useLayoutEffect, useState } from 'react'
 
 const hasFiles = (event: DragEvent) => !!event.dataTransfer?.types.includes('Files')
 
-/** The whole window takes a file. Returns whether one is being held over it. */
-export function useFileDrop(onFile: (file: File) => void, enabled: boolean) {
+/** The whole window takes a file, the first one if there are several. Returns whether one is being held over it. */
+export function useFileDrop(onFile: (file: File, others: number) => void, enabled: boolean) {
   const [dragging, setDragging] = useState(false)
   // Before the first paint: a file let go on a page that can be seen must never be lost.
   useLayoutEffect(() => {
@@ -20,8 +20,8 @@ export function useFileDrop(onFile: (file: File) => void, enabled: boolean) {
       if (!hasFiles(event)) return
       event.preventDefault()
       setDragging(false)
-      const file = event.dataTransfer?.files[0]
-      if (file) onFile(file)
+      const [file, ...others] = event.dataTransfer?.files ?? []
+      if (file) onFile(file, others.length)
     }
     window.addEventListener('dragover', over)
     window.addEventListener('dragleave', leave)

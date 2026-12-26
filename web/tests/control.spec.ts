@@ -1,5 +1,15 @@
 import { expect, test } from '@playwright/test'
-import { breakEngine, choose, drop, echoWarnings, heading, pdf, view, ready } from './helpers'
+import {
+  answerTime,
+  breakEngine,
+  choose,
+  drop,
+  echoWarnings,
+  heading,
+  pdf,
+  view,
+  ready,
+} from './helpers'
 
 test.beforeEach(({ page }) => echoWarnings(page))
 
@@ -29,24 +39,7 @@ test('cancel answers within a second, also on a page that never ends', async ({ 
   await page.goto('./')
   await choose(page, pdf('ten_pages'))
   await expect(page.getByText('Page 3 of 10').first()).toBeVisible()
-  // Timed inside the page, from the click to the first frame with the start page on it.
-  // A stopwatch out here would also count how often the test looks.
-  const answer = page.evaluate(
-    () =>
-      new Promise<number>((resolve) => {
-        document.addEventListener(
-          'click',
-          (event) => {
-            const look = () =>
-              document.querySelector('main[data-view=start]')
-                ? resolve(performance.now() - event.timeStamp)
-                : requestAnimationFrame(look)
-            requestAnimationFrame(look)
-          },
-          { capture: true, once: true },
-        )
-      }),
-  )
+  const answer = answerTime(page, 'main[data-view=start]')
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(view(page, 'start')).toBeVisible()
   const ms = await answer
@@ -140,9 +133,9 @@ test('leaving during a slow fix does not bring the old file back', async ({ page
     `
 import time as _time
 _fix = Session.fix
-def _slow(self, include):
+def _slow(self, include, progress=None):
     _time.sleep(5)
-    return _fix(self, include)
+    return _fix(self, include, progress)
 Session.fix = _slow`,
   )
   let downloads = 0
@@ -151,7 +144,7 @@ Session.fix = _slow`,
   await choose(page, pdf('fake_redacted'))
   await page.getByRole('button', { name: 'Download fixed copy' }).click()
   await expect(page.getByRole('button', { name: 'Making the fixed copy' })).toBeVisible()
-  await page.getByRole('button', { name: 'Check another file' }).click()
+  await page.goBack()
   await expect(view(page, 'start')).toBeVisible()
   await page.waitForTimeout(6000)
   await expect(view(page, 'start')).toBeVisible()

@@ -6,6 +6,7 @@ import {
   type Copy,
   type DocumentInfo,
   type Engine,
+  type FixOptions,
   type FixReport,
   type FixResult,
   type LoadState,
@@ -24,6 +25,7 @@ const CANCEL_GRACE_MS = 400
 interface Waiting {
   resolve: (value: unknown) => void
   reject: (error: EngineProblem) => void
+  onProgress?: FixOptions['onProgress']
 }
 
 /** Runs the Python engine in a worker inside this tab. */
@@ -38,6 +40,9 @@ export class WorkerEngine implements Engine {
   private listeners = new Set<(load: LoadState) => void>()
   private nextId = 1
   private stopping: Promise<void> = Promise.resolve()
+  /** The file behind the answer. A worker that was stopped has to open it again. */
+  private file: File | null = null
+  private opened: Promise<unknown> = Promise.resolve()
 
   watch(listener: (load: LoadState) => void) {
     this.listeners.add(listener)
@@ -49,22 +54,17 @@ export class WorkerEngine implements Engine {
   }
 
   async scan(file: File, { onOpen, onPage, signal }: ScanOptions = {}): Promise<ScanResult> {
+    this.file = null
+    this.opened = Promise.resolve()
     await this.checkFile(file)
     // The next file must not land in a worker that is about to be stopped.
     await this.stopping
     signal?.throwIfAborted()
     await this.start()
     signal?.throwIfAborted()
-    const data = await file.arrayBuffer().catch(() => {
-      throw new EngineProblem('damaged', 'The file could not be read')
-    })
+    const info = await this.open(file, signal)
     signal?.throwIfAborted()
-    const info = await this.call<DocumentInfo | { problem: ProblemCode }>(
-      { type: 'open', data, maxPages: LIMITS.pages, maxBytes: MAX_BYTES },
-      [data],
-    )
-    signal?.throwIfAborted()
-    if ('problem' in info) throw new EngineProblem(info.problem)
+    this.file = file
     onOpen?.(info)
     // Lets the screen ask for its first page before the scan takes the worker.
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -77,25 +77,74 @@ export class WorkerEngine implements Engine {
     return this.call<ScanResult>({ type: 'result' })
   }
 
-  async fix(include: string[]): Promise<FixResult> {
+  private async open(file: File, signal?: AbortSignal) {
+    const data = await file.arrayBuffer().catch(() => {
+      throw new EngineProblem('damaged', 'The file could not be read')
+    })
+    signal?.throwIfAborted()
+    const info = await this.call<DocumentInfo | { problem: ProblemCode }>(
+      { type: 'open', data, maxPages: LIMITS.pages, maxBytes: MAX_BYTES },
+      [data],
+    )
+    if ('problem' in info) throw new EngineProblem(info.problem)
+    return info
+  }
+
+  private async openAgain(file: File) {
+    await this.start()
+    if (this.file === file) await this.open(file)
+  }
+
+  async fix(include: string[], { onProgress, signal }: FixOptions = {}): Promise<FixResult> {
+    await this.opened
+    signal?.throwIfAborted()
+    // Python cannot be interrupted, so the worker goes and a new one gets the file.
+    const stop = () => {
+      this.restart()
+      if (!this.file) return
+      this.opened = this.openAgain(this.file)
+      this.opened.catch(() => {
+        // Whoever needs the file next hears about it.
+      })
+    }
+    signal?.addEventListener('abort', stop, { once: true })
     const { report, data } = await this.call<{
       report: FixReport
       data: Uint8Array<ArrayBuffer> | null
-    }>({ type: 'fix', include, maxPages: LIMITS.pages, maxBytes: MAX_BYTES * 2 })
+    }>(
+      { type: 'fix', include, maxPages: LIMITS.pages, maxBytes: MAX_BYTES * 2 },
+      [],
+      onProgress,
+    ).finally(() => signal?.removeEventListener('abort', stop))
     return { ...report, file: data && new Blob([data], { type: 'application/pdf' }) }
   }
 
-  async renderPage(page: number, width: number, copy: Copy = 'original') {
+  async renderPage(
+    page: number,
+    width: number,
+    copy: Copy = 'original',
+  ): Promise<Blob | 'too_heavy' | null> {
+    const { file, opened } = this
     try {
-      const data = await this.call<Uint8Array<ArrayBuffer>>({ type: 'render', page, width, copy })
-      return new Blob([data], { type: 'image/png' })
+      await opened
+      const data = await this.call<Uint8Array<ArrayBuffer> | 'too_heavy'>({
+        type: 'render',
+        page,
+        width,
+        copy,
+      })
+      return data === 'too_heavy' ? data : new Blob([data], { type: 'image/png' })
     } catch (error) {
+      // A fix was stopped, and the worker with it. The next one has the same file.
+      if (file && file === this.file && opened !== this.opened)
+        return this.renderPage(page, width, copy)
       if (error instanceof EngineProblem && !error.fatal) return null
       throw error
     }
   }
 
   cancel() {
+    this.file = null
     if (this.load.state !== 'ready') return
     const worker = this.worker
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -172,30 +221,36 @@ export class WorkerEngine implements Engine {
     }
   }
 
-  private call<T>(request: Request, transfer: Transferable[] = []): Promise<T> {
+  private call<T>(
+    request: Request,
+    transfer: Transferable[] = [],
+    onProgress?: FixOptions['onProgress'],
+  ): Promise<T> {
     const worker = this.worker
     if (!worker) return Promise.reject(new EngineProblem('crashed', 'No engine'))
     const id = this.nextId++
     return new Promise<unknown>((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject })
+      this.waiting.set(id, { resolve, reject, onProgress })
       worker.postMessage({ id, request }, transfer)
     }) as Promise<T>
   }
 
   private receive(reply: Reply) {
     if ('progress' in reply) {
-      this.setLoad({
-        state: 'loading',
-        loaded: Math.min(reply.progress, ENGINE_BYTES),
-        total: ENGINE_BYTES,
-      })
-      return
-    }
-    if ('starting' in reply) {
-      this.setLoad({ state: 'starting' })
+      const loaded = reply.progress
+      // Everything is here, but unpacking it and starting Python takes seconds.
+      this.setLoad(
+        loaded < ENGINE_BYTES
+          ? { state: 'loading', loaded, total: ENGINE_BYTES }
+          : { state: 'starting' },
+      )
       return
     }
     const waiting = this.waiting.get(reply.id)
+    if ('done' in reply) {
+      waiting?.onProgress?.(reply.done, reply.total)
+      return
+    }
     this.waiting.delete(reply.id)
     if (reply.ok) waiting?.resolve(reply.value)
     else {

@@ -32,11 +32,12 @@ def result():
 
 
 def render(page, width, copy):
+    """None for a page that is too heavy to be drawn."""
     return _open[copy].render(page, width)
 
 
-def fix(include, max_pages, max_bytes):
-    report = _open["original"].fix(json.loads(include))
+def fix(include, max_pages, max_bytes, progress):
+    report = _open["original"].fix(json.loads(include), progress)
     data = report.pop("data")
     if data is not None:
         _open["fixed"] = Session(data, max_pages=max_pages, max_bytes=max_bytes)

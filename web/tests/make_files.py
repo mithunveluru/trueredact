@@ -81,6 +81,29 @@ def _tall_box() -> bytes:
     return doc.tobytes()
 
 
+def _close_lines() -> bytes:
+    """A table of names, each line under a box of its own, close to the next one and
+    to the top of the page."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for line in range(12):
+        y = 22 + line * 15
+        page.insert_text((60, y), f"Person {line} Keller", fontsize=11)
+        page.insert_text((200, y), "was paid in full", fontsize=11)
+        page.draw_rect((56, y - 10, 150, y + 3), color=None, fill=BLACK)
+    return doc.tobytes()
+
+
+def _uncovered_too() -> bytes:
+    """A name under a box, and the same name in plain sight on the next page."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 70), "Eleanor Whitcombe", fontsize=11)
+    page.draw_rect((56, 58, 170, 74), color=None, fill=BLACK)
+    doc.new_page().insert_text((60, 70), "Signed by Eleanor Whitcombe", fontsize=11)
+    return doc.tobytes()
+
+
 def _heavy() -> bytes:
     """A leak, and a page the engine does not start to paint."""
     doc = pymupdf.open("pdf", generate_fixtures.ALL["fake_redacted"]())
@@ -92,6 +115,8 @@ def _heavy() -> bytes:
 
 EXTRA = {
     "heavy": _heavy,
+    "close_lines": _close_lines,
+    "uncovered_too": _uncovered_too,
     "ten_pages": lambda: _report(10),
     "hostile": _hostile,
     "scanned": _scanned,

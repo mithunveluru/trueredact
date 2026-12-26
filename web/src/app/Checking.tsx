@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { DocumentInfo, Engine, Finding, LoadState } from '../engine'
 import { useI18n } from '../i18n'
 import { ScanLight } from '../motion/ScanLight'
@@ -25,6 +25,7 @@ export function Checking(props: {
   file: File
   load: LoadState
   progress: Progress | null
+  note: ReactNode
   onCancel: () => void
 }) {
   const { t, rich, plural } = useI18n()
@@ -54,6 +55,7 @@ export function Checking(props: {
               <p>{t('check.waiting')}</p>
             </>
           )}
+          {props.note}
           {/* Always a line, so the page below does not jump at the first spot. */}
           <p className="found">{!!spots.length && plural('check.found', spots.length)}</p>
         </div>

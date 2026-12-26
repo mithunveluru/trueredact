@@ -11,8 +11,13 @@ interface Bridge {
   open_file(data: Uint8Array, maxPages: number, maxBytes: number): string
   scan_page(page: number): string
   result(): string
-  render(page: number, width: number, copy: string): PyBytes
-  fix(include: string, maxPages: number, maxBytes: number): PyTuple
+  render(page: number, width: number, copy: string): PyBytes | undefined
+  fix(
+    include: string,
+    maxPages: number,
+    maxBytes: number,
+    progress: (done: number, total: number) => void,
+  ): PyTuple
   close_file(): void
 }
 interface PyBytes {
@@ -67,11 +72,12 @@ const unpack = (data: ArrayBuffer) =>
 
 async function load(base: string) {
   const cache = await caches.open(CACHE).catch(() => null)
+  const total = Object.values(manifest.sizes).reduce((sum, size) => sum + size, 0)
   let loaded = 0
   let reported = 0
   const onBytes = (n: number) => {
     loaded += n
-    if (loaded - reported > 200_000) {
+    if (loaded - reported > 200_000 || loaded === total) {
       reported = loaded
       post({ progress: loaded })
     }
@@ -89,12 +95,9 @@ async function load(base: string) {
       .filter((name) => name !== manifest.wheel)
       .map(get),
   )
-  Promise.all([library, runtime]).then(
-    () => post({ starting: true }),
-    () => {
-      // Whoever waits for these below hears about it.
-    },
-  )
+  library.catch(() => {
+    // Whoever waits for it below hears about it.
+  })
   await runtime
 
   // The runtime asks for its files by address. Hand it the ones we already hold.
@@ -159,7 +162,7 @@ function bytes(proxy: PyBytes) {
   return data
 }
 
-async function handle(request: Request): Promise<[unknown, Transferable[]]> {
+async function handle(id: number, request: Request): Promise<[unknown, Transferable[]]> {
   if (request.type === 'load') {
     await load(request.base)
     return [null, []]
@@ -178,11 +181,18 @@ async function handle(request: Request): Promise<[unknown, Transferable[]]> {
     case 'result':
       return [JSON.parse(bridge.result()), []]
     case 'render': {
-      const data = bytes(bridge.render(request.page, request.width, request.copy))
+      const picture = bridge.render(request.page, request.width, request.copy)
+      if (!picture) return ['too_heavy', []]
+      const data = bytes(picture)
       return [data, [data.buffer]]
     }
     case 'fix': {
-      const answer = bridge.fix(JSON.stringify(request.include), request.maxPages, request.maxBytes)
+      const answer = bridge.fix(
+        JSON.stringify(request.include),
+        request.maxPages,
+        request.maxBytes,
+        (done, total) => post({ id, done, total }),
+      )
       const report = JSON.parse(answer.get(0)) as object
       const file = answer.get(1)
       const data = file ? bytes(file) : null
@@ -200,7 +210,7 @@ let queue: Promise<void> = Promise.resolve()
 scope.onmessage = ({ data }: MessageEvent<{ id: number; request: Request }>) => {
   queue = queue.then(async () => {
     try {
-      const [value, transfer] = await handle(data.request)
+      const [value, transfer] = await handle(data.id, data.request)
       post({ id: data.id, ok: true, value }, transfer)
     } catch (error) {
       const code = data.request.type === 'load' ? 'load_failed' : 'crashed'

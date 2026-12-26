@@ -4,31 +4,16 @@ import { useI18n } from '../i18n'
 
 const MAX_WIDTH = 1600
 
+/** Drawn as a sentence, not as a page. */
+const TOO_HEAVY = 'too_heavy'
+
 /** The last page drawn, so the answer does not start with an empty one. */
-let last: { size: PageSize; copy: Copy; pixels: number; blob: Blob; heavy: boolean } | null = null
+let last: { size: PageSize; copy: Copy; pixels: number; picture: Blob | typeof TOO_HEAVY } | null =
+  null
 
 /** Nothing of a file is kept once it is closed. */
 export const forgetPage = () => {
   last = null
-}
-
-/**
- * For a page with far too much on it the engine sends a picture in one plain grey, see
- * render in src/trueredact/session.py. A real page is larger, or has something on it.
- */
-async function isPlainGrey(blob: Blob) {
-  if (blob.size > 100_000) return false
-  const side = 16
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = side
-  const pen = canvas.getContext('2d')
-  const bitmap = await createImageBitmap(blob).catch(() => null)
-  if (!pen || !bitmap) return false
-  pen.drawImage(bitmap, 0, 0, side, side)
-  bitmap.close()
-  return pen
-    .getImageData(0, 0, side, side)
-    .data.every((value, i) => value === (i % 4 < 3 ? 235 : 255))
 }
 
 /** Draws one page on demand and lets go of its memory when it leaves the screen. */
@@ -63,23 +48,22 @@ export function PageImage(props: {
     let current = true
     const width = (frame.current?.clientWidth || 600) * Math.min(devicePixelRatio, 2) * zoom
     const pixels = Math.round(Math.min(width, MAX_WIDTH))
-    const show = (blob: Blob | null, heavy: boolean) =>
+    const show = (picture: Blob | typeof TOO_HEAVY | null) =>
       setImage({
         size: request.current,
-        url: blob && !heavy ? URL.createObjectURL(blob) : null,
-        heavy,
+        url: picture instanceof Blob ? URL.createObjectURL(picture) : null,
+        heavy: picture === TOO_HEAVY,
       })
     // The sizes belong to one opened file, so the same one means the same page.
     if (last?.size === request.current && last.copy === copy && last.pixels === pixels) {
-      show(last.blob, last.heavy)
+      show(last.picture)
       return
     }
     engine.renderPage(page, pixels, copy).then(
-      async (blob) => {
-        const heavy = !!blob && (await isPlainGrey(blob))
+      (picture) => {
         if (!current) return
-        if (blob) last = { size: request.current, copy, pixels, blob, heavy }
-        show(blob, heavy)
+        if (picture) last = { size: request.current, copy, pixels, picture }
+        show(picture)
       },
       (error: unknown) => {
         if (current) onFail(error)

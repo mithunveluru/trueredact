@@ -13,7 +13,7 @@ export const INFO_TITLES: Record<InfoName, TextKey> = {
   privacy: 'privacy.title',
 }
 
-const infoInAddress = () => {
+export const infoInAddress = () => {
   const name = location.hash.slice(1)
   return Object.hasOwn(INFO_TITLES, name) ? (name as InfoName) : null
 }
@@ -22,10 +22,6 @@ const onAddress = (notify: () => void) => {
   return () => window.removeEventListener('hashchange', notify)
 }
 export const useInfoName = () => useSyncExternalStore(onAddress, infoInAddress)
-
-export const leaveInfo = () => {
-  if (infoInAddress()) location.hash = ''
-}
 
 const SOURCES = {
   libreoffice: [

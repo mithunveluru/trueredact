@@ -676,9 +676,9 @@ summary {
   transform: translateY(-50%);
 }
 
+/* Its place is worked out in Marks.tsx, away from the letters. */
 .mark[data-open] .mark-number {
-  inset-block-start: calc(-0.6875rem - 4px);
-  inset-inline-start: -4px;
+  transform: none;
 }
 
 .peeled {
@@ -829,9 +829,22 @@ summary {
 .item-text {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.75rem;
   margin-block-start: 0.5rem;
+}
+
+.item-text .button {
+  margin-inline-start: auto;
+}
+
+/* The words come after their button when they are read out, and stand before it. */
+.spoken {
+  order: -1;
+  min-width: 0;
+}
+
+.spoken:empty {
+  margin-inline-end: -0.75rem;
 }
 
 .evidence {
@@ -881,10 +894,13 @@ section[data-verdict='uncertain'] .evidence {
   color: var(--quiet);
 }
 
-.technical ol {
-  padding-inline-start: 2rem;
-  list-style: decimal;
-  overflow-wrap: anywhere;
+.technical dt {
+  margin-block-start: 0.75rem;
+  font-weight: 700;
+}
+
+.technical dd {
+  margin: 0;
 }
 
 .notice {
@@ -964,6 +980,27 @@ section[data-verdict='uncertain'] .evidence {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
+}
+
+.elsewhere {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  margin-block-start: 1.25rem;
+  padding: 1rem 1.25rem;
+  border-inline-start: 4px solid var(--unsure);
+  background: var(--raised);
+}
+
+.elsewhere li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.elsewhere .evidence {
+  color: var(--unsure);
 }
 
 .left {

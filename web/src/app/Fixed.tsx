@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from 'react'
 import type { Copy, DocumentInfo, Engine, Finding, FixResult, ScanResult } from '../engine'
 import { useI18n } from '../i18n'
 import { Falling } from '../motion/Falling'
@@ -11,6 +12,7 @@ export function Fixed(props: {
   info: DocumentInfo
   result: ScanResult
   fix: FixResult
+  note: ReactNode
   shown: ReadonlySet<string>
   onShown: (shown: ReadonlySet<string>) => void
   onAnother: () => void
@@ -30,9 +32,10 @@ export function Fixed(props: {
   const leaks = left.some(({ finding }) => finding.verdict === 'leak')
   const spot = result.findings.find((f) => fix.removed.includes(f.id) && f.boxes.length > 0)
   const open = !!spot && props.shown.has(spot.id)
+  const elsewhere = fix.elsewhere.length > 0
   const checks = [
     fix.checks.rescan && t('fixed.check_rescan'),
-    fix.checks.text_gone && t('fixed.check_gone'),
+    fix.checks.text_gone && t(elsewhere ? 'fixed.check_gone_elsewhere' : 'fixed.check_gone'),
     fix.checks.neighbours_kept && t('fixed.check_kept'),
   ].filter((line) => line !== false)
 
@@ -50,14 +53,21 @@ export function Fixed(props: {
   return (
     <div
       className="fixed"
-      data-verdict={leaks ? 'leak' : partly || undecided ? 'uncertain' : 'clean'}
+      data-verdict={leaks ? 'leak' : partly || undecided || elsewhere ? 'uncertain' : 'clean'}
     >
       <div className="answer">
         <h1 tabIndex={-1} className="verdict">
           {partly
             ? plural('fixed.title_manual', fix.manual.length)
-            : t(undecided ? 'fixed.title_undecided' : 'fixed.title')}
+            : t(
+                elsewhere
+                  ? 'fixed.title_elsewhere'
+                  : undecided
+                    ? 'fixed.title_undecided'
+                    : 'fixed.title',
+              )}
         </h1>
+        {elsewhere && <Elsewhere words={fix.elsewhere} />}
         <div className="lead">
           {partly ? (
             <p>{t('fixed.manual_body')}</p>
@@ -65,6 +75,7 @@ export function Fixed(props: {
             <p>{rich('fixed.started', { file: <bdi>{name}</bdi> })}</p>
           )}
           {undecided > 0 && <p className="unsure">{plural('fixed.undecided_left', undecided)}</p>}
+          {props.note}
         </div>
         {partly && (
           <ul className="left">
@@ -107,11 +118,13 @@ export function Fixed(props: {
               </button>
             </figcaption>
             {closeUp(spot, 'original')}
-            {open && (
-              <p className="evidence">
-                <bdi>{spot.text}</bdi>
-              </p>
-            )}
+            <div aria-live="polite">
+              {open && (
+                <p className="evidence">
+                  <bdi>{spot.text}</bdi>
+                </p>
+              )}
+            </div>
           </figure>
           <figure>
             <figcaption>{t('fixed.after')}</figcaption>
@@ -145,6 +158,54 @@ export function Fixed(props: {
           </p>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** A name on every page of a long file needs no list of all of them. */
+const MOST_PAGES = 8
+
+/** Removed words that stand in plain sight on other pages. */
+function Elsewhere({ words }: { words: FixResult['elsewhere'] }) {
+  const { t, list } = useI18n()
+  const [open, setOpen] = useState(false)
+  const where = (pages: number[]) =>
+    pages.length === 1
+      ? t('list.page', { page: pages[0]! })
+      : t('list.pages', {
+          pages:
+            pages.length > MOST_PAGES
+              ? `${pages.slice(0, MOST_PAGES).join(', ')} …`
+              : list(pages.map(String)),
+        })
+  return (
+    <div className="elsewhere">
+      <p>{t('fixed.elsewhere')}</p>
+      <button
+        type="button"
+        className="button small"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {t(open ? 'fixed.elsewhere_hide' : 'fixed.elsewhere_show')}
+      </button>
+      <div aria-live="polite">
+        <ul>
+          {words.map(({ text, pages }, i) => (
+            <li key={i}>
+              {open ? (
+                <span className="evidence">
+                  <bdi>{text}</bdi>
+                </span>
+              ) : (
+                <span aria-hidden="true" className="masked-bar" />
+              )}
+              <span className="item-where">{where(pages)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p>{t('fixed.elsewhere_body')}</p>
     </div>
   )
 }

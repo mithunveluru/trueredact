@@ -47,6 +47,31 @@ test.describe('with one loaded engine', () => {
     await inEveryLook(page, 'leak shown')
   })
 
+  test('the revealed words follow their button and are read out', async () => {
+    await page.getByRole('button', { name: 'Hide all' }).click()
+    const item = page.locator('.item').first()
+    // The place that speaks has to be there before the words are.
+    const spoken = item.locator('[aria-live=polite]')
+    await expect(spoken).toBeEmpty()
+    const button = item.getByRole('button', { name: 'Show the text of spot 1' })
+    await button.click()
+    await expect(spoken).toHaveText('Maria Keller')
+    await expect(item.locator('button[aria-expanded] ~ [aria-live=polite]')).toHaveCount(1)
+  })
+
+  test('the details are in plain words of the language', async () => {
+    await page.getByText('Details').click()
+    const details = page.locator('.technical')
+    await expect(details.locator('dt')).toHaveText(['Text under a box'])
+    await expect(details.locator('dd')).toContainText('still in the file')
+    await expect(details).not.toContainText(/character|opaque|extractable|paint|annotation/)
+    await inEveryLook(page, 'details')
+    await page.getByRole('combobox').selectOption('de')
+    await expect(details.locator('dt')).toHaveText(['Text unter einem Balken'])
+    await expect(details.locator('dd')).toContainText('Datei')
+    await page.getByRole('combobox').selectOption('en')
+  })
+
   test('fixed', async () => {
     await primary(page).click()
     await expect(heading(page)).toHaveText('Checked again. The hidden text is gone.')
@@ -91,14 +116,16 @@ test.describe('with one loaded engine', () => {
   test('a scanned picture with no text', async () => {
     await choose(page, pdf('scanned'))
     await expect(heading(page)).toHaveText('We could not check everything')
-    await expect(page.getByText('This page is a picture')).toBeVisible()
+    await expect(page.locator('.item-what')).toHaveText(/^This page is a picture/)
     await inEveryLook(page, 'no text')
   })
 
   test('a page that cannot be read is shown next to the leaks', async () => {
     await choose(page, pdf('corrupt_middle_page'))
     await expect(view(page, 'result')).toBeVisible()
-    await expect(page.getByText('This page could not be read')).toBeVisible()
+    await expect(
+      page.locator('.item-what', { hasText: 'This page could not be read' }),
+    ).toBeVisible()
     await inEveryLook(page, 'unreadable page')
   })
 
@@ -185,13 +212,37 @@ test('a browser that is too old', async ({ page }) => {
   await inEveryLook(page, 'old browser')
 })
 
+test('text the page does not show, and a finding this page has no name for', async ({ page }) => {
+  await breakEngine(
+    page,
+    `
+_result = Session.result
+def _new(self):
+    answer = _result(self)
+    for finding, code in zip(answer["findings"], ["not_shown", "constructor"]):
+        finding |= {"code": code, "verdict": "uncertain"}
+    return answer
+Session.result = _new`,
+  )
+  await page.goto('./')
+  await checked(page, 'public/example.pdf')
+  const names = page.locator('.item-what')
+  await expect(
+    names.filter({ hasText: 'Text in the file that the page does not show' }),
+  ).toHaveCount(1)
+  await expect(names.filter({ hasText: 'A place you should look at yourself' })).toHaveCount(1)
+  await page.getByText('Details').click()
+  await expect(page.locator('.technical dd')).toHaveCount(3)
+  await expect(page.locator('.technical')).toContainText('Look at it before you share the file.')
+})
+
 test('the fixed copy does not pass its checks', async ({ page }) => {
   await breakEngine(
     page,
     `
-def _refuse(self, include):
+def _refuse(self, include, progress=None):
     checks = {"rescan": True, "text_gone": False, "neighbours_kept": True}
-    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": [], "notes": []}
+    return {"ok": False, "data": None, "removed": [], "checks": checks, "manual": [], "notes": [], "elsewhere": [], "reason_code": ""}
 Session.fix = _refuse`,
   )
   await page.goto('./')
@@ -210,7 +261,7 @@ test('a page that is too heavy says so, and why there is no fixed copy', async (
   await expect(page.locator('.page img')).toHaveCount(0)
   await inEveryLook(page, 'heavy page')
   await primary(page).click()
-  await expect(page.getByRole('alert')).toContainText('could not be read or checked completely')
+  await expect(page.getByRole('alert')).toContainText('too much in this file')
   await expect(page.getByRole('alert')).not.toContainText('did not pass')
   await inEveryLook(page, 'no copy could be made')
 })
@@ -220,8 +271,8 @@ test('a copy that still leaks says so and is not handed over on its own', async 
     page,
     `
 _fix = Session.fix
-def _partly(self, include):
-    report = _fix(self, include)
+def _partly(self, include, progress=None):
+    report = _fix(self, include, progress)
     last = report["removed"].pop()
     return report | {"ok": False, "manual": [last], "notes": ["signature", "marks_left"]}
 Session.fix = _partly
@@ -293,4 +344,38 @@ test('before and after show the whole box with what is around it', async ({ page
       expect(box.right, `${name} right`).toBeGreaterThan(name === 'box_at_the_edge' ? -1 : 16)
     }
   }
+})
+
+test('the numbers on close lines stay apart, on the page and off the words', async ({ page }) => {
+  await page.goto('./')
+  await checked(page, pdf('close_lines'))
+  await page.getByRole('button', { name: 'Show all' }).click()
+  await expect(page.locator('.letters')).toHaveCount(12)
+  const problems = () =>
+    page.evaluate(() => {
+      const sheet = document.querySelector('.page')!.getBoundingClientRect()
+      const boxes = (selector: string) =>
+        [...document.querySelectorAll(selector)].map((element) => element.getBoundingClientRect())
+      const meet = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right - 0.5 &&
+        b.left < a.right - 0.5 &&
+        a.top < b.bottom - 0.5 &&
+        b.top < a.bottom - 0.5
+      const numbers = boxes('.mark-number')
+      const letters = boxes('.letters')
+      return numbers.flatMap((one, i) => [
+        ...(one.left < sheet.left || one.right > sheet.right || one.top < sheet.top
+          ? [`${i + 1} is cut off`]
+          : []),
+        ...numbers
+          .slice(i + 1)
+          .flatMap((two, j) => (meet(one, two) ? [`${i + 1} on ${i + j + 2}`] : [])),
+        ...letters.flatMap((word, j) => (meet(one, word) ? [`${i + 1} on word ${j + 1}`] : [])),
+      ])
+    })
+  await expect.poll(problems, { timeout: 5000 }).toEqual([])
+  await expect(page.locator('.mark-number').filter({ visible: true })).toHaveCount(12)
+  // Also after the window has another size.
+  await page.setViewportSize({ width: page.viewportSize()!.width === 360 ? 420 : 900, height: 800 })
+  await expect.poll(problems, { timeout: 5000 }).toEqual([])
 })

@@ -12,5 +12,6 @@ export type Request =
 export type Reply =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; code: ProblemCode; detail: string; fatal: boolean }
+  /** How far a request is that has not been answered yet. */
+  | { id: number; done: number; total: number }
   | { progress: number }
-  | { starting: true }

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ENGINE_BYTES, type Engine, type ProblemCode } from '../engine'
 import { useI18n } from '../i18n'
 import { ChooseFile } from './ChooseFile'
@@ -9,6 +10,7 @@ const COMMAND_LINE: ProblemCode[] = ['too_large', 'too_many_pages', 'crashed']
 export function Problem(props: {
   code: ProblemCode
   engine: Engine
+  note: ReactNode
   onFile: (file: File) => void
   onRetry: () => void
 }) {
@@ -26,6 +28,7 @@ export function Problem(props: {
             total: megabytes(ENGINE_BYTES),
           })}
         </p>
+        {props.note}
         {code !== 'old_browser' && (
           <div className="actions">
             {retry && (

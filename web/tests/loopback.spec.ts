@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { checked, choose, drop, heading, pdf, primary, view } from './helpers'
+import { answerTime, checked, choose, drop, heading, pdf, primary, view } from './helpers'
 import { python } from './setup'
 
 let server: ChildProcess
@@ -89,6 +89,33 @@ test('cancel leads back to the start and the next file works', async ({ page }) 
   await expect(heading(page)).toHaveText('6 hidden words can still be read')
   // A cancel names its file, so it cannot stop the next one.
   expect(calls.sort()).toEqual(['api/cancel?file=1', 'api/open?file=1', 'api/open?file=2'])
+})
+
+test('a fixed copy shows how far it is and can be cancelled', async ({ page }) => {
+  await page.goto(address)
+  await checked(page, pdf('sixty_pages'))
+  const bar = page.getByRole('progressbar')
+  await primary(page).click()
+  await expect.poll(async () => Number(await bar.getAttribute('aria-valuenow'))).toBeGreaterThan(5)
+  const time = answerTime(page, 'main[data-view=result]:not(:has([role=progressbar]))')
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  const ms = await time
+  console.log(`cancel of a fix answered in ${Math.round(ms)} ms`)
+  expect(ms).toBeLessThan(1000)
+  // The program opens the file again, so pages and a second try work.
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.locator('.page img')).toBeVisible()
+  const download = page.waitForEvent('download')
+  await primary(page).click()
+  await download
+  await expect(view(page, 'fixed')).toBeVisible()
+})
+
+test('a page that is too heavy says so here too', async ({ page }) => {
+  await page.goto(address)
+  await checked(page, pdf('heavy'))
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText('There is too much on this page to show it.')).toBeVisible()
 })
 
 test('the pages to read speak about the program, not about the website', async ({ page }) => {

@@ -32,16 +32,21 @@ export async function choose(page: Page, path: string) {
   await page.locator('input[type=file]').setInputFiles(path)
 }
 
-/** Lets go of a real file over the page, as a person does with a mouse. */
-export async function drop(page: Page, path: string, name = path.split('/').pop()!) {
+/** Lets go of real files over the page, as a person does with a mouse. */
+export async function drop(page: Page, path: string | string[], as?: string) {
   const transfer = await page.evaluateHandle(
-    ([base64, fileName]) => {
-      const bytes = Uint8Array.from(atob(base64!), (letter) => letter.charCodeAt(0))
+    (files) => {
       const data = new DataTransfer()
-      data.items.add(new File([bytes], fileName!, { type: 'application/pdf' }))
+      for (const { base64, name } of files) {
+        const bytes = Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))
+        data.items.add(new File([bytes], name, { type: 'application/pdf' }))
+      }
       return data
     },
-    [readFileSync(path).toString('base64'), name],
+    [path].flat().map((one) => ({
+      base64: readFileSync(one).toString('base64'),
+      name: as ?? one.split('/').pop()!,
+    })),
   )
   // Nobody can let go of a file over a page that is not there yet.
   await expect(page.locator('main:not([hidden])')).toBeVisible()
@@ -58,6 +63,29 @@ export async function startAgain(page: Page) {
   await page.reload()
   await expect(view(page, 'start')).toBeVisible()
 }
+
+/**
+ * Milliseconds from the next click to the first frame in which `selector` is there. Timed
+ * inside the page, because a stopwatch out here would also count how often the test looks.
+ */
+export const answerTime = (page: Page, selector: string) =>
+  page.evaluate(
+    (wanted) =>
+      new Promise<number>((resolve) => {
+        document.addEventListener(
+          'click',
+          (event) => {
+            const look = () =>
+              document.querySelector(wanted)
+                ? resolve(performance.now() - event.timeStamp)
+                : requestAnimationFrame(look)
+            requestAnimationFrame(look)
+          },
+          { capture: true, once: true },
+        )
+      }),
+    selector,
+  )
 
 /** WCAG 2.2 AA, plus the best practice rules of the tool. */
 export async function expectAccessible(page: Page, state: string) {

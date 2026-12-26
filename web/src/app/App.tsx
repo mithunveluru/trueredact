@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   EngineProblem,
   type DocumentInfo,
@@ -14,12 +21,13 @@ import { Footer, Header } from './Frame'
 import { fixedName, saveFile } from './files'
 import { Guard } from './Guard'
 import { useI18n } from '../i18n'
-import { Info, INFO_TITLES, leaveInfo, useInfoName, type InfoName } from './Info'
+import { Info, INFO_TITLES, useInfoName, type InfoName } from './Info'
 import { forgetPage } from './PageImage'
 import { Problem } from './Problem'
 import { Result } from './Result'
 import { Start } from './Start'
 import { useFileDrop } from './useFileDrop'
+import { useSteps, type Step } from './useSteps'
 
 type View =
   | { name: 'start' }
@@ -31,10 +39,18 @@ type View =
 const codeOf = (error: unknown): ProblemCode =>
   error instanceof EngineProblem ? error.code : 'crashed'
 
+const firstView = (tooOld: boolean): View =>
+  tooOld ? { name: 'problem', code: 'old_browser', file: null } : { name: 'start' }
+
 export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
-  const [view, setView] = useState<View>(
-    tooOld ? { name: 'problem', code: 'old_browser', file: null } : { name: 'start' },
-  )
+  const { plural } = useI18n()
+  const [view, setView] = useState<View>(() => firstView(tooOld))
+  const now = useRef(view)
+  useLayoutEffect(() => {
+    now.current = view
+  }, [view])
+  /** Files that came with this one and were left out. */
+  const [others, setOthers] = useState(0)
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set())
   const run = useRef<AbortController | null>(null)
   const load = useSyncExternalStore(
@@ -80,21 +96,43 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
     },
     [engine, stop],
   )
+
+  const show = useCallback(
+    (step: Step) => {
+      const { current } = now
+      if (step === 0) {
+        stop()
+        forgetPage()
+        setView(firstView(tooOld))
+        return true
+      }
+      if (step === 2) return current.name === 'fixed'
+      if (current.name === 'fixed') {
+        const { file, info, result } = current
+        setView({ name: 'result', file, info, result })
+      }
+      return current.name !== 'start'
+    },
+    [stop, tooOld],
+  )
+  const { enter, leave } = useSteps(show)
+
   const check = useCallback(
-    (file: File) => {
-      leaveInfo()
+    (file: File, left = 0) => {
+      setOthers(left)
+      enter(1)
       void runCheck(file)
     },
-    [runCheck],
+    [enter, runCheck],
   )
 
   useLocalFile(engine, 'file' in view ? view.file : null, check)
 
   const restart = useCallback(() => {
+    // The work ends now, and the start comes with the step back.
     stop()
-    forgetPage()
-    setView({ name: 'start' })
-  }, [stop])
+    leave()
+  }, [stop, leave])
 
   const fail = useCallback((error: unknown) => {
     setView((now) => ({
@@ -112,6 +150,8 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
   const main = useFocusOnChange(view.name, info)
   // A new file is a new screen, also when it replaces one that is being checked.
   const screen = useIdentity('run' in view ? view.run : view.name)
+
+  const note = others > 0 && <p className="unsure">{plural('files.skipped', others)}</p>
 
   return (
     <>
@@ -132,6 +172,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
               file={view.file}
               load={load}
               progress={view.progress}
+              note={note}
               onCancel={restart}
             />
           )}
@@ -142,6 +183,8 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
               file={view.file}
               info={view.info}
               result={view.result}
+              load={load}
+              note={note}
               shown={shown}
               onShown={setShown}
               onAnother={restart}
@@ -150,6 +193,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
                 // A copy that still leaks is not handed over before that is said.
                 if (fix.file && !fix.manual.length)
                   saveFile(fix.file, fixedName(view.file.name, false))
+                enter(2)
                 setView({ ...view, name: 'fixed', fix })
               }}
             />
@@ -161,6 +205,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
               info={view.info}
               result={view.result}
               fix={view.fix}
+              note={note}
               shown={shown}
               onShown={setShown}
               onAnother={restart}
@@ -171,8 +216,9 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
             <Problem
               code={view.code}
               engine={engine}
+              note={note}
               onFile={check}
-              onRetry={view.file ? () => check(view.file!) : restart}
+              onRetry={view.file ? () => check(view.file!, others) : restart}
             />
           )}
         </Guard>

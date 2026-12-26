@@ -19,6 +19,10 @@ type PluralKey = { [K in keyof English]: English[K] extends string ? never : K }
 export type TextKey = Exclude<keyof English, PluralKey>
 type Values = Record<string, string | number>
 
+/** For a key made from what the engine says. A newer engine can say what has no text yet. */
+export const known = (key: string, otherwise: TextKey) =>
+  Object.hasOwn(en, key) ? (key as TextKey) : otherwise
+
 const STORED = 'trueredact-language'
 const loaders = import.meta.glob<Messages>(['./locales/*.json', '!./locales/en.json'], {
   import: 'default',
