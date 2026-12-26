@@ -27,7 +27,8 @@ which names you forgot to cover.
 
 | Answer | Meaning |
 | :- | :- |
-| **Hidden words can still be read** | There is text under a box. You are shown the text. |
+| **Hidden words can still be read** | There is text under a box, or hidden in another way, such as white on white. You are shown the text. |
+| **The covered words can also be read openly on the same page** | A fixed copy takes out the covered words. The open ones stay. |
 | **We could not check everything** | Something could not be decided. Look at the marked places yourself. |
 | **This file holds text that the page does not show** | Text is cut away, outside the page, or in a hidden comment. This is often harmless. Look at it yourself. |
 | **No hidden text found** | Nothing was found in the parts that were checked. It is not a promise about the whole file. |
@@ -35,12 +36,12 @@ which names you forgot to cover.
 > **Did you use TrueRedact before 26 December 2026?** That version missed boxes over
 > part of a line. If it told you that nothing was found, check that file again.
 
-> **Known problems, 26 December 2026.** Do not rely on the fixed copy for a private file yet.
-> A review found copies that were called finished while the hidden name was still in the
-> file: in the original of a scanned page, or in the title when the covered text was
-> "Smith's" or a name split over two lines. Misses in the search for hidden text that we
-> found earlier are repaired, but not measured with new files yet, so do not rely on
-> "No hidden text found" either. This note goes when a new review finds nothing serious.
+> **Known problems, 26 December 2026.** Do not rely on TrueRedact for a private file yet. A
+> review and our own last test found fixed copies that were called finished while the hidden
+> name, or a part of it, was still in the file. The same test found files with hidden text
+> that were called clean. We have repaired the faults we found, but the repairs have not been
+> tested with new files or by a new review. So do not rely on "No hidden text found" either.
+> This note goes when a new review finds nothing serious.
 
 ## What it cannot do
 
@@ -48,7 +49,6 @@ which names you forgot to cover.
 - **Words inside pictures.** A scan or a photo of a page is a picture. TrueRedact does not read pictures.
 - **Attached files.** Files attached inside the PDF are never opened.
 - **A photo over text.** It often cannot tell whether the photo hides something. Then it asks you to look.
-- **A filled comment over a form field.** Our last test showed that it misses the text of the field.
 - **Redactions made in Acrobat, Word or Preview.** We had no such files to test with.
 
 It can also be wrong. Please read the [full list of limits](docs/LIMITS.md).
@@ -56,7 +56,8 @@ It can also be wrong. Please read the [full list of limits](docs/LIMITS.md).
 ## How well does it work?
 
 **In our last test, 7 of 322 files with hidden text were called clean.** All 7 had a filled
-comment drawn over a form field.
+comment drawn over a form field. We have repaired this since, but the number stays, because
+only a first run on new files counts.
 
 We made 530 test PDFs with known answers. The developer of the detection engine had not seen
 them, and the answers were locked before the engine ran on them, once.
@@ -66,6 +67,10 @@ them, and the answers were locked before the engine ran on them, once.
 | With hidden text | 322 | 7 were called clean, 9 were only marked "could not check". In 283 the hidden text came back exactly. |
 | With nothing hidden | 158 | 0 false alarms, 9 marked "could not check" without need |
 | Where nobody could say for certain | 50 | 3 were wrongly called a leak |
+
+We also made fixed copies of the 322 files with hidden text, once, with an engine that already
+had some repairs. 305 copies were called finished. A check with other programs flagged 15 of
+them: 12 for hidden text that was left and 3 because the page looked different.
 
 We invented all of these files. They are short, and many kinds appear only 6 to 20 times. So
 the numbers do not tell you how often it is wrong on real files. On real public documents we

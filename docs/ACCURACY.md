@@ -1,7 +1,8 @@
 # How accurate is TrueRedact?
 
 Short answer: in our last locked test, **7 of 322 files with hidden text were called clean**.
-All 7 were of one kind: a filled comment drawn over a form field. All files in the test were
+All 7 were of one kind: a filled comment drawn over a form field. This has been repaired since,
+but the number stays, because only a first run on new files counts. All files in the test were
 made by us, so these numbers are not a rate you can expect for your own files. No test can
 show that TrueRedact never misses anything.
 
@@ -35,12 +36,14 @@ files.
 | Called clean | 0 |
 
 These are the numbers of that one run. They stay as they are, also when a mistake that it
-showed is repaired later.
+showed is repaired later. After a repair the same files can only show that nothing got worse.
+They are no new measurement.
 
 ### What went wrong
 
 - **Called clean:** a filled comment over a form field, 7 of 7 such files. The text of the
-  field was still in the file.
+  field was still in the file. The program did not follow the order in which a file paints
+  comments and fields. This was missed in that run and is repaired now.
 - **Only "could not check":** 8 files with a line cropped off the page, which is the answer we
   chose for such text, and 1 file with a logo over a name.
 - **Wrong text:** in 4 files a date or an amount was covered and a new one typed on top. The
@@ -51,7 +54,38 @@ showed is repaired later.
   watermarks, a dark page, a set of slides and a newsletter.
 - **Half covered letters:** 3 of 20 files were called a leak.
 
-### What this test cannot show
+## Fixed copies of the same files
+
+We also made a fixed copy of each of the 322 files with hidden text, once, on the same day.
+The engine was not the same as in the run above. It already had earlier repairs, including the
+first of three changes for comments over form fields. The copies were checked with other
+programs than the one that made them.
+
+| Files with hidden text | 322 |
+| :- | -: |
+| Got a copy that TrueRedact called finished | 305 |
+| Had a place that needs work by hand | 8 |
+| Got no copy | 9 |
+
+In this run nobody ticked the places that could not be decided. That is why 9 files got no
+copy: 8 with a line cropped off the page, and 1 with a picture over a name.
+
+| Copies called finished | 305 |
+| :- | -: |
+| No problem found | 290 |
+| **Flagged for hidden text that was left** | **12** |
+| Flagged because the page looked different, by about 100 pixels | 3 |
+
+**What we found when we looked at these 15 files.** This is our own later judgement, and it does
+not change the numbers above.
+
+- **6 were real faults.** In 5 files with a picture over a name, and in 1 scan with
+  recognised text, a part of the name was left. We have repaired this since.
+- **9 were not faults of the copy, as far as we can tell.** For example, the check read a new text
+  that is meant to be visible, or drew letters in a slightly different place. We looked at one
+  of these files less closely than at the others.
+
+## What these tests cannot show
 
 - **How often it is wrong on real files.** We invented all of these. None was redacted by a
   real person at work.
