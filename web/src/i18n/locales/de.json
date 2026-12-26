@@ -225,6 +225,7 @@
   "limits.lead": "Keine Prüfung findet alles. „Kein verdeckter Text gefunden“ gilt nur für das, was geprüft wurde.",
   "limits.skipped_title": "Nie geprüft",
   "limits.pictures": "Wörter in Bildern. Die Prüfung liest Text, keine Bilder. Eine Seite, die nur aus einem Bild besteht, gilt als unklar.",
+  "limits.shapes": "Wörter, die als Formen gezeichnet sind. Manche Programme machen aus Buchstaben Zeichnungen ohne Text. Unter Balken findet die Prüfung sie nicht, deshalb kann auch bei so einer Seite „Kein verdeckter Text gefunden“ stehen.",
   "limits.attachments": "Angehängte Dateien. Sie werden nie geöffnet.",
   "limits.properties": "Dokumenteigenschaften wie Autor und Titel. Die Prüfung sieht dort nicht nach. Die Korrektur entfernt daraus nur die Wörter, die sie unter Balken gefunden hat.",
   "limits.uncovered": "Namen, die niemand verdeckt hat. Die Prüfung kann nicht wissen, was Sie verbergen wollten.",

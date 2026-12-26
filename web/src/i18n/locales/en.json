@@ -225,6 +225,7 @@
   "limits.lead": "No check finds everything. “No hidden text found” is only about what was checked.",
   "limits.skipped_title": "Never checked",
   "limits.pictures": "Words inside pictures. The checker reads text, not pictures. A page that is only a picture is marked as undecided.",
+  "limits.shapes": "Words drawn as shapes. Some programs turn letters into drawings with no text in them. The checker does not find those under a box, so such a page can still get “No hidden text found”.",
   "limits.attachments": "Attached files. They are never opened.",
   "limits.properties": "Document properties, such as the author and the title. The check does not look in them. A fix removes from them only the words it found under boxes.",
   "limits.uncovered": "Names nobody covered. The checker cannot know what you wanted to hide.",

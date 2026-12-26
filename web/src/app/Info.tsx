@@ -95,7 +95,13 @@ function Guide({ onFile }: { onFile: ((file: File) => void) | null }) {
 const LIMITS: [TextKey, TextKey[]][] = [
   [
     'limits.skipped_title',
-    ['limits.pictures', 'limits.attachments', 'limits.properties', 'limits.uncovered'],
+    [
+      'limits.pictures',
+      'limits.shapes',
+      'limits.attachments',
+      'limits.properties',
+      'limits.uncovered',
+    ],
   ],
   [
     'limits.wrong_title',

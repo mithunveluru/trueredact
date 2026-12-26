@@ -235,6 +235,7 @@
   "limits.lead": "Ninguna comprobación lo encuentra todo. «No se encontró texto oculto» solo se refiere a lo que se comprobó.",
   "limits.skipped_title": "Nunca se comprueba",
   "limits.pictures": "Palabras dentro de imágenes. El comprobador lee texto, no imágenes. Una página que es solo una imagen se marca como no decidida.",
+  "limits.shapes": "Palabras dibujadas como formas. Algunos programas convierten las letras en dibujos sin texto. El comprobador no las encuentra bajo un recuadro, así que una página así puede dar «No se encontró texto oculto».",
   "limits.attachments": "Archivos adjuntos. Nunca se abren.",
   "limits.properties": "Propiedades del documento, como el autor y el título. La comprobación no las mira. La corrección solo quita de ellas las palabras que encontró bajo los recuadros.",
   "limits.uncovered": "Nombres que nadie tapó. El comprobador no puede saber qué querías ocultar.",

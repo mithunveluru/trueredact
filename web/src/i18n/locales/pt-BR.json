@@ -235,6 +235,7 @@
   "limits.lead": "Nenhuma verificação encontra tudo. “Nenhum texto oculto encontrado” só vale para o que foi verificado.",
   "limits.skipped_title": "Nunca verificado",
   "limits.pictures": "Palavras dentro de imagens. O verificador lê texto, não imagens. Uma página que é só uma imagem fica marcada como em dúvida.",
+  "limits.shapes": "Palavras desenhadas como formas. Alguns programas transformam letras em desenhos sem texto. O verificador não as encontra sob uma tarja, então uma página assim ainda pode receber “Nenhum texto oculto encontrado”.",
   "limits.attachments": "Arquivos anexados. Eles nunca são abertos.",
   "limits.properties": "Propriedades do documento, como autor e título. A verificação não olha nelas. A correção só tira delas as palavras que encontrou sob as caixas.",
   "limits.uncovered": "Nomes que ninguém cobriu. O verificador não tem como saber o que você queria esconder.",

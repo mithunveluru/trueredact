@@ -235,6 +235,7 @@
   "limits.lead": "Aucune vérification ne trouve tout. « Aucun texte caché trouvé » ne concerne que ce qui a été vérifié.",
   "limits.skipped_title": "Jamais vérifié",
   "limits.pictures": "Les mots dans les images. La vérification lit le texte, pas les images. Une page qui n’est qu’une image est marquée comme incertaine.",
+  "limits.shapes": "Les mots dessinés comme des formes. Certains programmes changent les lettres en dessins sans texte. La vérification ne les trouve pas sous un cadre, une telle page peut donc quand même donner « Aucun texte caché trouvé ».",
   "limits.attachments": "Les pièces jointes. Elles ne sont jamais ouvertes.",
   "limits.properties": "Les propriétés du document, comme l’auteur et le titre. La vérification ne les regarde pas. La correction n’en retire que les mots trouvés sous les cadres.",
   "limits.uncovered": "Les noms que personne n’a couverts. La vérification ne peut pas savoir ce que vous vouliez cacher.",

@@ -52,6 +52,7 @@ test('the limits are one step from the answer, and the answer stays', async ({ p
   await limits.click()
   await expect(title(page)).toHaveText(PAGES.limits.title)
   await expect(page.getByText('Up to 50 MB and 500 pages.')).toBeVisible()
+  await expect(page.getByText('Words drawn as shapes.')).toBeVisible()
   await page.getByRole('link', { name: 'Back to the checker' }).click()
   await expect(view(page, 'result')).toBeVisible()
   await expect(heading(page)).toBeFocused()
