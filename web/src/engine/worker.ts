@@ -77,7 +77,7 @@ async function load(base: string) {
   let reported = 0
   const onBytes = (n: number) => {
     loaded += n
-    if (loaded - reported > 200_000 || loaded === total) {
+    if (loaded - reported > 200_000 || loaded >= total) {
       reported = loaded
       post({ progress: loaded })
     }
@@ -95,9 +95,13 @@ async function load(base: string) {
       .filter((name) => name !== manifest.wheel)
       .map(get),
   )
-  library.catch(() => {
-    // Whoever waits for it below hears about it.
-  })
+  // Said when all files are here, not at the last expected byte: a file can have another size.
+  void Promise.all([library, runtime]).then(
+    () => post({ progress: total }),
+    () => {
+      // Whoever waits for them below hears about it.
+    },
+  )
   await runtime
 
   // The runtime asks for its files by address. Hand it the ones we already hold.

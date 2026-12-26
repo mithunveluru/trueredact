@@ -123,6 +123,20 @@ test('a long start shows that it goes on', async ({ page }) => {
   await expect(view(page, 'result')).toBeVisible()
 })
 
+test('the end of the download is noticed, also if a file has another size', async ({ page }) => {
+  await page.route('**/engine/*/trueredact.json', async (route) => {
+    const source = (await (await route.fetch()).json()) as Record<string, string>
+    const file = 'trueredact/session.py'
+    const shorter = source[file]!.replace(/^ *#.*\n/gm, '')
+    expect(shorter.length).toBeLessThan(source[file]!.length - 100)
+    source[file] = shorter + '\nimport time as _time\n_time.sleep(4)\n'
+    await route.fulfill({ json: source })
+  })
+  await page.goto('./')
+  await expect(page.locator('.engine-line')).toHaveAttribute('data-state', 'starting')
+  await ready(page)
+})
+
 test('only one of several files is checked, and that is said', async ({ page }) => {
   const line = page.getByText('2 other files were not checked. Check one file at a time.')
   await page.goto('./')
