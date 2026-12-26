@@ -77,6 +77,16 @@ The original file was not changed.
   changed there. `fix` prints `THE SAME PICTURE IS SHOWN AGAIN` with the pages, and ends with
   exit code 3.
 
+- **A note about letters** can come before the last lines:
+
+  ```text
+  note: A font in the file numbers the letters in the order in which they first came up. It can still hint at some letters of the removed text.
+  ```
+
+  It does not change the exit code. [LIMITS.md](LIMITS.md#what-a-fixed-copy-can-still-tell)
+  says what it means and what helps. Other notes tell you that a signature no longer matches,
+  or that removal marks without text are still there.
+
 `--max-pages`, `--max-file-size-mb` and `-v` work as in `scan`.
 
 Control characters and characters that turn the direction of text are shown as codes, such
@@ -103,7 +113,7 @@ py -P -m pip install "https://github.com/mithunveluru/trueredact/releases/downlo
 
 | Code | `scan` | `fix` |
 | -: | :- | :- |
-| 0 | nothing found, and every page could be checked | nothing is left of what was found, except ordinary words that stand uncovered elsewhere |
+| 0 | nothing found, and every page could be checked | nothing is left of what was found, except ordinary words that stand uncovered elsewhere. Notes do not count |
 | 1 | hidden text found | hidden text is still there |
 | 2 | could not run, a report name is taken, or a report could not be written | could not run, or the copy could not be written |
 | 3 | no leak found, but something could not be decided | undecided places are left, or removed words or a covered picture can still be seen on another page |

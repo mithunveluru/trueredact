@@ -36,17 +36,18 @@ which names you forgot to cover.
 > **Did you use TrueRedact before 26 December 2026?** That version missed boxes over
 > part of a line. If it told you that nothing was found, check that file again.
 
-> **Known problems, 26 December 2026.** Do not rely on TrueRedact for a private file yet. A
-> review and our own last test found fixed copies that were called finished while the hidden
-> name, or a part of it, was still in the file. The same test found files with hidden text
-> that were called clean. We have repaired the faults we found, but the repairs have not been
-> tested with new files or by a new review. So do not rely on "No hidden text found" either.
-> This note goes when a new review finds nothing serious.
+> **Known problems, 26 December 2026.** Do not rely on TrueRedact for a private file yet. Our
+> last review found serious faults: fixed copies that were called finished while the name was
+> still in the file, and hidden text that was called clean. We have repaired the faults we
+> found, but no new review has confirmed it yet. So do not rely on "No hidden text found"
+> either. This note goes when a new review finds nothing serious.
 
 ## What it cannot do
 
 - **Names you never covered.** It looks under covers. It does not search for personal data.
 - **Words inside pictures.** A scan or a photo of a page is a picture. TrueRedact does not read pictures.
+- **Letters drawn as shapes.** If a program turned the letters into lines, there is no text to find.
+- **Hide every trace.** The gap in a fixed copy is as wide as the removed name, and a font can still hint at some of its letters. [More about this](docs/LIMITS.md#what-a-fixed-copy-can-still-tell).
 - **Attached files.** Files attached inside the PDF are never opened.
 - **A photo over text.** It often cannot tell whether the photo hides something. Then it asks you to look.
 - **Redactions made in Acrobat, Word or Preview.** We had no such files to test with.

@@ -5,11 +5,25 @@ text found" means that it found none in the parts it checked. It is not a promis
 the whole file, so always read a file yourself before you share it. What our tests found, and
 what they missed, is in [ACCURACY.md](ACCURACY.md).
 
+**The four limits that matter most:**
+
+1. It does not know which names you forgot to cover.
+2. It does not read pictures, or letters that are drawn as shapes.
+3. A fixed copy can still hint at what was removed, by the width of the gap and sometimes by
+   the letters of a font. See [what a fixed copy can still tell](#what-a-fixed-copy-can-still-tell).
+4. "Could not check" means that you have to look yourself.
+
 ## Things it does not look at
 
 - **Names you never covered.** It looks under covers. It does not know what is private.
 - **Text inside pictures.** A scan, a photo or a screenshot is a picture. It does not read
   the words in it. A page that is only a picture gets "could not check".
+- **Letters drawn as shapes.** Some programs turn letters into lines and curves. If there is no
+  text for them in the file, TrueRedact does not find them under a box. Such a page can be
+  called clean.
+- **Unreadable text that no box covers:** very tiny text, such as 0.4 point, text
+  squashed to no width, and the stored value of a form field that does not draw it. The words
+  are in the file, but the page can be called clean.
 - **Attached files.** A PDF can carry other files, also behind a paperclip on a page. They
   are never opened. You are told when there are some.
 - **Document properties**, such as the author and the title. A check does not look in them.
@@ -37,6 +51,8 @@ These get the answer "could not check", because the file does not settle the que
 - **A comment typed over a filled form field.** Some programs paint the field last, and then
   the words of the comment are hidden under it.
 - **Text on a layer that is switched off.**
+- **A cover on a layer with special rules.** A file can have rules or a formula for when a layer
+  shows. Not all programs follow them, so one shows the box and another shows the name.
 - **Text that the page does not show.** It can be cut away, lie outside the visible page, or
   be in a comment or form field that is set to be hidden. You do not see it, but it is in
   the file. This is often harmless. Some booklets of the IRS, for example, carry notes for the
@@ -69,7 +85,10 @@ of each. This can go wrong in both directions.
 
 ## The fixed copy
 
-**What it removes.** The text that was found, and the uncertain places you tick. Then it
+**What it removes.** The text that was found, and the uncertain places you tick. In a scan, the
+covered place is taken out of the picture too. If the same letters are also drawn as shapes
+under the cover, the shapes go. Letters that no text uses any more are taken out of most
+fonts. Then it
 searches the rest of the file for the same words: document properties, bookmarks, comments,
 form fields, link addresses, scripts and more. It looks for the whole phrase and for each
 word of it, in different spellings and encodings. An ordinary word from the hidden text can
@@ -92,12 +111,32 @@ disappear from a title this way.
 - **A few words the file format needs**, such as names of common fonts and the date on which
   the file was made.
 
-**What can look different.** If a picture covers a name in a scan, the scan below it shows the
-name too. In the fixed copy, both lose that place. It becomes a plain block in the main
+**What can look different.** If the cover over a scan is itself a picture, both pictures lose
+that place in the fixed copy. It becomes a plain block in the main
 colour of the cover. So a logo there is lost, and a label that lies on it can be painted over.
 
-**Where it does not search:** in picture data, font programs, colour profiles and attached
-files. Attached files are kept as they are.
+**Where it does not search for the words:** in picture data, font programs, colour profiles and
+attached files. Attached files are kept as they are. "We searched the file for the removed
+words and found none left" is about the words, in the forms described here. It does not cover
+the hints below.
+
+### What a fixed copy can still tell
+
+- **How long the name was.** The gap is as wide as the removed text. Somebody with a list of
+  possible names can compare the widths.
+- **Some of its letters, through the order in a font.** Some programs number the letters of a
+  font in the order in which they first come up. A letter that was first used in the removed
+  text and is used again later keeps its number, and the number shows where it first came up.
+  In our example from LibreOffice, the list read "Dear JohnSmit,yuflsd." before the fix and
+  "Dear oi,yuflsd." after it. `trueredact fix` prints a note when a font still tells the order.
+  We made copies of the 322 test files with hidden text again after our repairs, and 69 of them
+  had this note. Most came from LibreOffice, fpdf2 and Cairo.
+- **Which letters were used, but not their order.** Fonts of the older Type 1 kind, as pdfTeX
+  writes them, keep the shapes of all their letters. Fonts with an unusual list of letters and
+  fonts of form fields are not cleaned either.
+
+If this matters for your document, remove the words in the program that made it and export
+the PDF again.
 
 **When you get no fixed copy, or only part of one:**
 
@@ -110,7 +149,8 @@ files. Attached files are kept as they are.
   to its key and cannot be changed. Rarely, it spells a short hidden word, and then the
   check of the new copy fails.
 - **Removing the text would change what is around it.** One example is a second copy of the
-  words, squashed to a line of dots. You are told which places are left.
+  words, squashed to a line of dots. Others are drawn letters that reach out from under the
+  cover, or that belong to a comment or a form field. You are told which places are left.
 
 In all these cases, fix the document in the program that made the PDF.
 
