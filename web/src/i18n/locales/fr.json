@@ -184,6 +184,7 @@
   "fixed.note.marks_left": "Certaines marques de suppression n’avaient pas de texte dessous. Elles sont toujours là.",
   "problem.not_pdf.title": "Ce fichier n’est pas un PDF",
   "problem.not_pdf.body": "Choisissez un fichier qui se termine par .pdf. Si c’est un document ou une image, exportez-le d’abord en PDF.",
+  "problem.not_pdf.renamed": "{file} porte le nom .pdf, mais contient autre chose, par exemple une image. Ouvrez-le dans le programme d’où il vient et exportez-le en PDF.",
   "problem.locked.title": "Ce PDF a un mot de passe",
   "problem.locked.body": "Ouvrez-le dans votre lecteur PDF, enregistrez une copie sans mot de passe, puis vérifiez cette copie.",
   "problem.damaged.title": "Ce PDF est endommagé",

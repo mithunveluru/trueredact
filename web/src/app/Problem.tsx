@@ -10,23 +10,29 @@ const COMMAND_LINE: ProblemCode[] = ['too_large', 'too_many_pages', 'crashed']
 export function Problem(props: {
   code: ProblemCode
   engine: Engine
+  /** The file it is about, if there is one. */
+  file: File | null
   note: ReactNode
   onFile: (file: File) => void
   onRetry: () => void
 }) {
-  const { t, megabytes } = useI18n()
+  const { t, rich, megabytes } = useI18n()
   const { code } = props
   const { limits } = props.engine
   const retry = RETRY.includes(code)
+  // Told to choose a file that ends in .pdf, its owner would choose the same one again.
+  const renamed = code === 'not_pdf' && /\.pdf$/i.test(props.file?.name ?? '')
   return (
     <div className="problem" data-code={code}>
       <div className="answer">
         <h1 tabIndex={-1}>{t(`problem.${code}.title`)}</h1>
         <p className="lead">
-          {t(`problem.${code}.body`, {
-            limit: code === 'too_large' ? limits.megabytes : limits.pages,
-            total: megabytes(ENGINE_BYTES),
-          })}
+          {renamed
+            ? rich('problem.not_pdf.renamed', { file: <bdi>{props.file!.name}</bdi> })
+            : t(`problem.${code}.body`, {
+                limit: code === 'too_large' ? limits.megabytes : limits.pages,
+                total: megabytes(ENGINE_BYTES),
+              })}
         </p>
         {props.note}
         {code !== 'old_browser' && (

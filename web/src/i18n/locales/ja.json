@@ -164,6 +164,7 @@
   "fixed.note.marks_left": "一部の削除の印の下には文字がありませんでした。印はそのまま残っています。",
   "problem.not_pdf.title": "このファイルはPDFではありません",
   "problem.not_pdf.body": "名前が.pdfで終わるファイルを選んでください。文書や画像の場合は、先にPDFとして書き出してください。",
+  "problem.not_pdf.renamed": "{file}は名前が.pdfですが、中身は画像などの別の形式です。作成したソフトで開き、PDFとして書き出してください。",
   "problem.locked.title": "このPDFにはパスワードがあります",
   "problem.locked.body": "PDFリーダーで開き、パスワードなしのコピーを保存してから、そのコピーを確認してください。",
   "problem.damaged.title": "このPDFは壊れています",

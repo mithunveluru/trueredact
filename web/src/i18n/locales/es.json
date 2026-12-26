@@ -184,6 +184,7 @@
   "fixed.note.marks_left": "Algunas marcas para quitar no tenían texto debajo. Siguen ahí como marcas.",
   "problem.not_pdf.title": "Este archivo no es un PDF",
   "problem.not_pdf.body": "Elige un archivo que termine en .pdf. Si es un documento o una imagen, expórtalo antes como PDF.",
+  "problem.not_pdf.renamed": "{file} se llama .pdf, pero por dentro es otra cosa, por ejemplo una imagen. Ábrelo en el programa del que viene y expórtalo como PDF.",
   "problem.locked.title": "Este PDF tiene contraseña",
   "problem.locked.body": "Ábrelo en tu lector de PDF, guarda una copia sin contraseña y revisa esa copia.",
   "problem.damaged.title": "Este PDF está dañado",

@@ -1,7 +1,7 @@
 // The picture under "After" is the file that was downloaded, and nothing else.
 import { expect, test, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { checked, expectNothingCutOff, pdf, primary, view } from './helpers'
+import { checked, choose, expectNothingCutOff, pdf, primary, view } from './helpers'
 import { python } from './setup'
 
 const KINDS = [
@@ -204,6 +204,16 @@ test('words taken out of the title are not passed over', async ({ page }) => {
     'Titles, notes and bookmarks that held the removed words can have gaps now.',
   )
   await expectNothingCutOff(page, 'proof')
+})
+
+test('a file that only has the name of a PDF gets advice that helps', async ({ page }) => {
+  await page.goto('./')
+  await choose(page, pdf('photo_named'))
+  const lead = page.locator('.problem .lead')
+  await expect(lead).toContainText('is named .pdf, but it is something else inside')
+  await expect(lead).not.toContainText('Choose a file that ends in .pdf')
+  await choose(page, pdf('photo_named').replace('photo_named.pdf', 'letter.docx'))
+  await expect(lead).toContainText('Choose a file that ends in .pdf')
 })
 
 test('the box in the example that hides nothing is explained', async ({ page }) => {

@@ -184,6 +184,7 @@
   "fixed.note.marks_left": "Algumas marcas de remoção não tinham texto embaixo. Elas continuam lá como marcas.",
   "problem.not_pdf.title": "Este arquivo não é um PDF",
   "problem.not_pdf.body": "Escolha um arquivo que termine em .pdf. Se for um documento ou uma imagem, exporte como PDF primeiro.",
+  "problem.not_pdf.renamed": "{file} tem o nome .pdf, mas por dentro é outra coisa, como uma imagem. Abra-o no programa de onde ele veio e exporte como PDF.",
   "problem.locked.title": "Este PDF tem senha",
   "problem.locked.body": "Abra no seu leitor de PDF, salve uma cópia sem a senha e verifique essa cópia.",
   "problem.damaged.title": "Este PDF está danificado",

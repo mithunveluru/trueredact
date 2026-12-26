@@ -216,6 +216,7 @@ export function App({ engine, tooOld }: { engine: Engine; tooOld: boolean }) {
             <Problem
               code={view.code}
               engine={engine}
+              file={view.file}
               note={note}
               onFile={check}
               onRetry={view.file ? () => check(view.file!, others) : restart}

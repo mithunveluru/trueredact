@@ -214,6 +214,7 @@
   "fixed.note.marks_left": "بعض علامات الإزالة لم يكن تحتها نص. ما زالت موجودة كعلامات.",
   "problem.not_pdf.title": "هذا الملف ليس PDF",
   "problem.not_pdf.body": "اختر ملفًا ينتهي بـ ‎.pdf. إذا كان مستندًا أو صورة فصدّره أولًا بصيغة PDF.",
+  "problem.not_pdf.renamed": "اسم {file} ينتهي بـ ‎.pdf، لكن محتواه شيء آخر، مثل صورة. افتحه في البرنامج الذي جاء منه وصدّره بصيغة PDF.",
   "problem.locked.title": "ملف PDF هذا محمي بكلمة مرور",
   "problem.locked.body": "افتحه في قارئ PDF واحفظ نسخة دون كلمة المرور، ثم افحص تلك النسخة.",
   "problem.damaged.title": "ملف PDF هذا تالف",
