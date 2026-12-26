@@ -1010,7 +1010,8 @@ def test_the_cost_grows_with_the_pages_and_not_faster():
         return time.process_time() - started
 
     small = min(cost(8) for _ in range(2))
-    assert cost(32) < 5.5 * small + 0.5
+    large = min(cost(32) for _ in range(2))
+    assert large < 5.5 * small + 0.5
 
 
 # ------------------------------------------------- files with something missing
