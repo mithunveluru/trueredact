@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Copy, Engine, PageSize } from '../engine'
 import { useI18n } from '../i18n'
 
@@ -74,7 +74,8 @@ export function PageImage(props: {
     }
   }, [engine, page, copy, zoom, onFail])
 
-  useEffect(() => {
+  // In the same step that puts the next picture up, so two are never held at once.
+  useLayoutEffect(() => {
     const url = image?.url
     return () => {
       if (url) URL.revokeObjectURL(url)
