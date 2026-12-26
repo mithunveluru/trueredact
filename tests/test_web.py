@@ -7,8 +7,12 @@ leaves the machine.
 
 import http.client
 import json
+import os
 import re
+import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -427,18 +431,38 @@ def in_background(action):
 
 
 def test_cancel_answers_within_a_second_and_stops_the_work(page, slow_page):
-    page.post("/api/open", slow_page)
-    time.sleep(web.JUST_OPENED)
+    """Right after the file was opened, when it used to be ignored."""
+    page.post("/api/open?file=1", slow_page)
     began = time.monotonic()
     thread, answers = in_background(lambda: page.post("/api/scan?page=1"))
     time.sleep(0.3)
     started = time.monotonic()
-    assert page.post("/api/cancel")[0] == 200
+    assert page.post("/api/cancel?file=1")[0] == 200
     assert time.monotonic() - started < 1
     thread.join(timeout=5)
     assert time.monotonic() - began < 1.4, "the scan has to stop as well"
     assert answers[0][0] == 409
     assert page.post("/api/scan?page=1")[0] == 409, "the file is closed"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [("GET", "/api/render?page=1&width=1600", b""), ("POST", "/api/fix", b"[]")],
+)
+def test_work_nobody_waits_for_is_stopped(server, page, method, path, body):
+    """Drawing and fixing too, not only the check. The engine is held up on purpose, so
+    that this does not depend on how fast it is."""
+    page.post("/api/open?file=1", fx.fake_redacted())
+    process = server[0].desks[page.token].engine.process
+    os.kill(process.pid, signal.SIGSTOP)
+    with by_hand(page, path, len(body), method) as link:
+        link.sendall(body)
+        time.sleep(0.3)
+        assert process.is_alive()
+    deadline = time.monotonic() + 2
+    while process.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not process.is_alive()
 
 
 def test_a_second_file_replaces_one_that_is_being_checked(page, slow_page):
@@ -454,21 +478,44 @@ def test_a_second_file_replaces_one_that_is_being_checked(page, slow_page):
 
 def test_a_cancel_overtaken_by_the_next_file_does_not_stop_it(page, slow_page):
     """The app sends both at once and Firefox does not keep them in order."""
-    page.post("/api/open", slow_page)
-    opening, opened = in_background(lambda: page.post("/api/open", fx.fake_redacted()))
+    page.post("/api/open?file=1", slow_page)
+    opening, opened = in_background(
+        lambda: page.post("/api/open?file=2", fx.fake_redacted())
+    )
     time.sleep(0.05)
-    assert page.post("/api/cancel")[0] == 200
+    assert page.post("/api/cancel?file=1")[0] == 200
     opening.join(timeout=10)
     assert opened[0][0] == 200
-    page.post("/api/cancel")
+    time.sleep(1.1)  # however late it comes
+    page.post("/api/cancel?file=1")
     assert page.post("/api/scan?page=1")[2]["verdict"] == "leak"
 
 
-def by_hand(page, path, length):
+def test_a_file_that_comes_after_its_own_cancel_is_not_opened(server, page):
+    assert page.post("/api/cancel?file=1")[0] == 200
+    assert page.post("/api/open?file=1", fx.clean())[0] == 409
+    assert server[0].desks[page.token].engine is None
+    assert page.post("/api/open?file=2", fx.clean())[0] == 200
+
+
+def test_an_older_file_that_comes_late_does_not_replace_a_newer_one(page):
+    assert page.post("/api/open?file=2", fx.fake_redacted())[0] == 200
+    assert page.post("/api/open?file=1", fx.clean())[0] == 409
+    assert page.post("/api/scan?page=1")[2]["verdict"] == "leak"
+
+
+@pytest.mark.parametrize("query", ["", "?file=", "?file=x"])
+def test_a_cancel_has_to_name_its_file(page, query):
+    page.post("/api/open?file=1", fx.clean())
+    assert page.post(f"/api/cancel{query}")[0] == 400
+    assert page.post("/api/scan?page=1")[0] == 200
+
+
+def by_hand(page, path, length, method="POST"):
     """A call that the browser can give up on."""
     link = socket.create_connection(("127.0.0.1", page.url.port), timeout=10)
     link.sendall(
-        f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-TrueRedact-Token: "
+        f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-TrueRedact-Token: "
         f"{page.token}\r\nContent-Length: {length}\r\n\r\n".encode()
     )
     return link
@@ -503,6 +550,43 @@ def test_a_crash_in_the_pdf_library_does_not_end_the_window(server, page):
     status, _, body = page.post("/api/scan?page=1")
     assert (status, body) == (500, {"code": "crashed"})
     assert check(page, fx.fake_redacted())["verdict"] == "leak"
+
+
+def test_python_files_in_the_current_folder_are_never_run(tmp_path):
+    """Someone may start the window in a folder full of downloads."""
+    planted, elsewhere = tmp_path / "planted", tmp_path / "elsewhere"
+    planted.mkdir()
+    elsewhere.mkdir()
+    for name in ("multiprocessing", "pickle", "signal", "struct", "json", "pymupdf"):
+        (planted / f"{name}.py").write_text(
+            f"open({str(tmp_path / 'ran')!r}, 'a').write({name!r})\nraise SystemExit"
+        )
+    # A file in another folder, as the installed command is one
+    command = elsewhere / "command.py"
+    command.write_text(
+        "import os, sys\n"
+        "from trueredact import web\n"
+        "if __name__ == '__main__':\n"
+        "    before = dict(os.environ)\n"
+        "    engine = web._Engine()\n"
+        "    assert dict(os.environ) == before\n"
+        "    data = open(sys.argv[1], 'rb').read()\n"
+        "    info = engine.ask(lambda: False, 'open', data, 10, 10**6)\n"
+        "    engine.stop()\n"
+        "    print(info['page_count'])\n"
+    )
+    pdf = elsewhere / "file.pdf"
+    pdf.write_bytes(fx.clean())
+    done = subprocess.run(
+        [sys.executable, command, pdf],
+        cwd=planted,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert not (tmp_path / "ran").exists(), (tmp_path / "ran").read_text()
+    assert (done.returncode, done.stdout) == (0, "1\n"), done.stderr
 
 
 def test_quit_stops_the_server_and_the_engine(app):

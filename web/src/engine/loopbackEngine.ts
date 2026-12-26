@@ -19,6 +19,8 @@ export class LoopbackEngine implements Engine {
   readonly limits: Limits
   readonly load: LoadState = { state: 'ready' }
   private readonly token: string
+  /** Counts the files, so that a cancel which arrives late cannot stop a newer one. */
+  private file = 0
 
   constructor(token: string, limits: Limits) {
     this.token = token
@@ -32,7 +34,8 @@ export class LoopbackEngine implements Engine {
   async prepare() {}
 
   async scan(file: File, { onOpen, onPage, signal }: ScanOptions = {}): Promise<ScanResult> {
-    const info = await this.json<DocumentInfo>('POST', 'api/open', file, signal)
+    const path = `api/open?file=${++this.file}`
+    const info = await this.json<DocumentInfo>('POST', path, file, signal)
     onOpen?.(info)
     for (const { page } of info.pages) {
       const result = await this.json<PageResult>('POST', `api/scan?page=${page}`, null, signal)
@@ -61,7 +64,8 @@ export class LoopbackEngine implements Engine {
   }
 
   cancel() {
-    this.request('POST', 'api/cancel').catch(() => {})
+    // Also sent when the tab is closed, so it has to outlive the page.
+    this.request('POST', `api/cancel?file=${this.file}`, null, undefined, true).catch(() => {})
   }
 
   async quit() {
@@ -82,6 +86,7 @@ export class LoopbackEngine implements Engine {
     path: string,
     body: BodyInit | null = null,
     signal?: AbortSignal,
+    keepalive = false,
   ) {
     let response: Response
     try {
@@ -89,6 +94,7 @@ export class LoopbackEngine implements Engine {
         method,
         body,
         signal: signal ?? null,
+        keepalive,
         headers: { 'X-TrueRedact-Token': this.token },
       })
     } catch (error) {

@@ -10,18 +10,18 @@ makes a cancel immediate. It also gives the memory back and keeps a crash on a
 hostile file away from the window.
 """
 
-import itertools
 import json
 import multiprocessing
+import os
 import secrets
 import select
 import signal
 import socket
 import sys
 import threading
-import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -30,11 +30,6 @@ import pymupdf
 
 from .core.loader import DEFAULT_MAX_FILE_SIZE_MB, DEFAULT_MAX_PAGES
 from .session import EngineError, Session
-
-JUST_OPENED = 1.0
-"""Seconds in which a cancel is taken as meant for the file before. When a second file
-is dropped, the app sends a cancel and the new file at once, and browsers do not keep
-that order. A check that is really given up is noticed because its connection closes."""
 
 MAX_OPEN_FILES = 4
 """Each one holds a process with the file in memory. The oldest makes room."""
@@ -49,6 +44,7 @@ _TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".pdf": "application/pdf",
     ".svg": "image/svg+xml",
+    ".txt": "text/plain; charset=utf-8",
     ".woff": "font/woff",
     ".woff2": "font/woff2",
 }
@@ -127,6 +123,27 @@ def _run_engine(link) -> None:
             link.send(("", answer))
 
 
+_starting = threading.Lock()
+
+
+@contextmanager
+def _without_current_folder() -> Iterator[None]:
+    """A new process is started as `python -c`, which looks for modules in the current
+    folder first, and that can be a folder full of downloads. It has to be told in the
+    environment, because a helper process of multiprocessing starts the same way."""
+    name = "PYTHONSAFEPATH"
+    with _starting:
+        before = os.environ.get(name)
+        os.environ[name] = "1"
+        try:
+            yield
+        finally:
+            if before is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = before
+
+
 class _Engine:
     """One engine process, with one file."""
 
@@ -135,7 +152,8 @@ class _Engine:
         self._link, theirs = context.Pipe()
         self._turn = threading.Lock()
         self.process = context.Process(target=_run_engine, args=(theirs,), daemon=True)
-        self.process.start()
+        with _without_current_folder():
+            self.process.start()
         theirs.close()  # so that its end is noticed
 
     def ask(self, given_up: Callable[[], bool], name: str, *args):
@@ -157,13 +175,15 @@ class _Engine:
 
 
 class Desk:
-    """The file of one open tab. The newest file wins, whatever the order in which the
-    threads get to run."""
+    """The file of one open tab.
+
+    The app counts the files of its tab and sends that number when it opens or cancels
+    one. When a second file is dropped it sends a cancel and the new file at once, and
+    browsers do not keep that order, so only the number says what a cancel is for."""
 
     def __init__(self) -> None:
         self.engine: _Engine | None = None
-        self._newest = -1
-        self._opened_at = 0.0
+        self._newest = 0  # an older file than this is refused
         self._guard = threading.Lock()
 
     def open(self, number: int, given_up: Callable[[], bool], *args) -> dict:
@@ -188,9 +208,14 @@ class Desk:
             raise Stopped
         return self._ask(engine, given_up, name, *args)
 
-    def cancel(self) -> None:
-        if time.monotonic() - self._opened_at > JUST_OPENED:
-            self.close()
+    def cancel(self, number: int) -> None:
+        with self._guard:
+            if number < self._newest:
+                return
+            self._newest = number + 1
+            engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.stop()
 
     def close(self) -> None:
         """Stop what is running and forget the file."""
@@ -203,7 +228,6 @@ class Desk:
             if number < self._newest:
                 raise Stopped
             self._newest = number
-            self._opened_at = time.monotonic()
             engine, self.engine = self.engine, None
         if engine is not None:
             engine.stop()
@@ -265,7 +289,6 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer({"/api/open", "/api/scan", "/api/fix", "/api/cancel", "/quit"})
 
     def _answer(self, calls: set[str]) -> None:
-        number = next(self.server.numbers)
         url = urlsplit(self.path)
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         try:
@@ -277,7 +300,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._own_page():
                 raise Refused(403)
             if url.path in calls:
-                self._call(url.path, query, self._desk(), number)
+                self._call(url.path, query, self._desk())
             elif self.command == "GET":
                 self._send_file(unquote(url.path))
             else:
@@ -321,8 +344,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ---- the calls of web/src/engine/loopbackEngine.ts
 
-    def _call(self, path: str, query: dict, desk: Desk, number: int) -> None:
+    def _call(self, path: str, query: dict, desk: Desk) -> None:
         if path == "/api/open":
+            # Only what sends a cancel has to count
+            number = _whole(query, "file") if "file" in query else 0
             limits = self.server.max_pages, self.server.max_bytes
             data = self._body(self.server.max_bytes)
             info = desk.open(number, self._given_up, data, *limits)
@@ -335,15 +360,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(desk.ask("result"))
         elif path == "/api/render":
             page, width = _whole(query, "page"), _whole(query, "width")
-            picture = desk.ask("render", query.get("copy", "original"), page, width)
+            args = query.get("copy", "original"), page, width
+            picture = desk.ask("render", *args, given_up=self._given_up)
             self._send(picture, "image/png")
         elif path == "/api/fix":
             include = _names(self._body(_MAX_LIST_BYTES))
-            self._json(desk.ask("fix", include))
+            self._json(desk.ask("fix", include, given_up=self._given_up))
         elif path == "/api/fixed":
             self._send(desk.ask("fixed"), "application/pdf")
         elif path == "/api/cancel":
-            desk.cancel()
+            desk.cancel(_whole(query, "file"))
             self._json({})
         else:
             self._json({"stopped": True})
@@ -456,7 +482,6 @@ class LocalServer(ThreadingHTTPServer):
         self.max_file_size_mb = max_file_size_mb
         self.max_bytes = max_file_size_mb * 1024 * 1024
         self.token = secrets.token_urlsafe(24)
-        self.numbers = itertools.count()
         self.desks: dict[str, Desk] = {}
         self._opened: list[Desk] = []
         self._opened_guard = threading.Lock()
